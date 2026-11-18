@@ -48,6 +48,9 @@ class ImageBridge(
 
     // 落盘/读图走有界线程池: 历史页一次会并发请求 40+ 张图, 每张 new Thread 会瞬间把
     // 进程线程数打到几百并同时持有整份字节+Base64 副本, 是卡顿与 OOM 的直接来源
+    // 进行中的 OkHttp Call 登记表: 供 cancelRequest 真正中断(旧实现是空函数, 取消后请求照常跑完并计费)
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+
     private val fileIo = (Executors.newFixedThreadPool(3) as ThreadPoolExecutor).apply {
         setKeepAliveTime(15, TimeUnit.SECONDS)
         allowCoreThreadTimeOut(true)
@@ -103,13 +106,17 @@ class ImageBridge(
                     requestBuilder.addHeader(key, headers.getString(key))
                 }
 
-                client.newCall(requestBuilder.build()).enqueue(object : Callback {
+                val call = client.newCall(requestBuilder.build())
+                activeCalls[requestId] = call
+                call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: java.io.IOException) {
+                        activeCalls.remove(requestId)
                         Logger.e(TAG, "HTTP ${url} fail: ${e.message}")
                         postError(requestId, e.message ?: "Network error")
                     }
 
                     override fun onResponse(call: Call, response: Response) {
+                        activeCalls.remove(requestId)
                         try {
                             val responseBody = response.body?.string() ?: ""
                             val isVision = bodyJson.contains("\"image_url\"") || bodyJson.contains("\"image\"")
@@ -187,8 +194,11 @@ class ImageBridge(
     }
 
     @JavascriptInterface
-    fun cancelRequest(@Suppress("UNUSED_PARAMETER") requestId: String) {
-        // Cancel is handled by JS side
+    fun cancelRequest(requestId: String) {
+        activeCalls.remove(requestId)?.let { call ->
+            try { call.cancel() } catch (e: Exception) { Log.w(TAG, "cancelRequest failed: ${e.message}") }
+            Logger.i(TAG, "请求已取消: $requestId")
+        }
     }
 
     // multipart 请求(edits 图生图用; WebView fetch 有 CORS, 走原生绕开)
@@ -220,12 +230,16 @@ class ImageBridge(
                 val reqBuilder = Request.Builder().url(url).method(method, body)
                 val headers = JSONObject(headersJson)
                 headers.keys().forEach { k -> reqBuilder.addHeader(k, headers.optString(k)) }
-                client.newCall(reqBuilder.build()).enqueue(object : Callback {
+                val mpCall = client.newCall(reqBuilder.build())
+                activeCalls[requestId] = mpCall
+                mpCall.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: java.io.IOException) {
+                        activeCalls.remove(requestId)
                         Logger.e(TAG, "HTTP(multipart) ${url} fail: ${e.message}")
                         postError(requestId, e.message ?: "Network error")
                     }
                     override fun onResponse(call: Call, response: Response) {
+                        activeCalls.remove(requestId)
                         try {
                             val responseBody = response.body?.string() ?: ""
                             if (response.code >= 400) Logger.e(TAG, "HTTP(multipart) ${response.code} $url\n$responseBody")
@@ -457,6 +471,16 @@ class ImageBridge(
         }
     }
 
+    /** 按扩展名推断 mime: 落盘扩展名来自用户选择的格式(jpeg/webp/mp4), 一律当 png 会让历史页裂图 */
+    private fun mimeOf(file: File): String = when (file.extension.lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "mp4" -> "video/mp4"
+        "webm" -> "video/webm"
+        else -> "image/png"
+    }
+
     // 读取私有目录文件为 dataURL(历史页用, 避免 localStorage 存大 base64)
     @JavascriptInterface
     fun readSavedFile(path: String): String {
@@ -465,8 +489,7 @@ class ImageBridge(
             if (!f.exists()) return ""
             val bytes = f.readBytes()
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            val mime = "image/png"
-            "data:$mime;base64,$b64"
+            "data:${mimeOf(f)};base64,$b64"
         } catch (e: Exception) {
             Log.e(TAG, "readSavedFile failed", e)
             ""
@@ -474,6 +497,8 @@ class ImageBridge(
     }
     // ===== 落盘/读图桥 =====
     fun release() {
+        activeCalls.values.forEach { runCatching { it.cancel() } }
+        activeCalls.clear()
         fileIo.shutdownNow()
     }
 
@@ -508,7 +533,7 @@ class ImageBridge(
                 val bytes = f.readBytes()
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 Logger.i(TAG, "readSavedFileAsync: ${f.absolutePath} bytes=${bytes.size}")
-                postResult(requestId, JSONObject().apply { put("result", "data:image/png;base64,$b64") }.toString())
+                postResult(requestId, JSONObject().apply { put("result", "data:${mimeOf(f)};base64,$b64") }.toString())
             } catch (e: Exception) {
                 Log.e(TAG, "readSavedFileAsync failed", e)
                 postError(requestId, e.message ?: "read error")
@@ -637,10 +662,12 @@ class ImageBridge(
     }
 
     private fun postError(requestId: String, message: String) {
-        val escaped = message.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+        // 同 postResult: 手写转义漏 \r/\t/U+2028, 上游错误体原样透传时会让 evaluateJavascript 语法报错,
+        // 导致 Promise 永不 reject(只能等超时)
+        val jsArg = org.json.JSONObject.quote(message)
         activity.runOnUiThread {
             webView.evaluateJavascript(
-                "window._nativeBridge.onError('$requestId', '$escaped')", null
+                "window._nativeBridge.onError('$requestId', $jsArg)", null
             )
         }
     }

@@ -89,7 +89,6 @@ const state = {
   // 多参考图数组 [{b64,name}]
   references: [],
   maskB64: null,
-  editMode: false,
   generating: false,
   currentRequestId: null,
   theme: 'dark',
@@ -229,11 +228,28 @@ function bridgeInvoke(method, ...args) {
       return;
     }
     const requestId = 'br_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    // 桥方法存在但永不回调(原生异常被吞/Activity 已销毁)时不能让调用方永久挂起
+    const timer = setTimeout(() => {
+      if (window._nativeBridge.pendingRequests[requestId]) {
+        delete window._nativeBridge.pendingRequests[requestId];
+        reject(new Error('bridge timeout: ' + method));
+      }
+    }, 60000);
     window._nativeBridge.pendingRequests[requestId] = {
-      resolve: (data) => resolve(data && data.result),
-      reject,
+      // 兼容两种回包: {result: x} 与直接对象
+      resolve: (data) => {
+        clearTimeout(timer);
+        resolve(data && typeof data === 'object' && 'result' in data ? data.result : data);
+      },
+      reject: (e) => { clearTimeout(timer); reject(e); },
     };
-    NativeBridge[method](requestId, ...args);
+    try {
+      NativeBridge[method](requestId, ...args);
+    } catch (e) {
+      clearTimeout(timer);
+      delete window._nativeBridge.pendingRequests[requestId];
+      reject(e);
+    }
   });
 }
 // ===== 读图缓存: path -> dataURL (避免历史/参考图历史每次切页全量重读大图) =====
@@ -294,22 +310,6 @@ async function browserFetch(url, method, headers, body) {
   return { status: resp.status, headers: Object.fromEntries(resp.headers), body: text };
 }
 
-async function browserStream(url, method, headers, body, onChunk, onDone) {
-  const resp = await fetch(url, {
-    method,
-    headers,
-    body: method === 'POST' ? body : undefined,
-  });
-  const reader = resp.body.getReader();
-  const decoder = new TextDecoder();
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    onChunk(decoder.decode(value, { stream: true }));
-  }
-  onDone();
-}
-
 // ===== 统一 HTTP 层 =====
 // 智能拼接 API URL：兼容 OpenAI(带 /v1) 与 DeepSeek(不带 /v1，且兼容 /v1)
 // 行为：baseUrl 已含 /v1 则不重复；否则统一补 /v1（DeepSeek 等兼容 OpenAI 的中转均接受 /v1）
@@ -322,22 +322,61 @@ function apiUrl(baseUrl, path) {
   return base + '/v1' + p;
 }
 
+// 进行中的原生请求登记表: 取消时能一次中断全部(n=4 并发时旧实现只记录最后一个),
+// 且超时后能清掉定时器(旧实现每个请求都留一个 120s 空转定时器)
+const _activeRequests = new Set();
+function _newRequestId() {
+  return 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+}
+// 出图比出文本慢得多: 图像/视频给足时间, 避免"明明出图了却提示超时"
+function _requestTimeoutMs(url) {
+  if (/\/images\/|\/responses|\/videos|\/video/.test(url)) return 300000;
+  return 120000;
+}
+function cancelAllRequests(reason) {
+  const ids = Array.from(_activeRequests);
+  ids.forEach(function (rid) {
+    if (hasNativeBridge() && NativeBridge.cancelRequest) {
+      try { NativeBridge.cancelRequest(rid); } catch (e) {}
+    }
+    const req = window._nativeBridge.pendingRequests[rid];
+    if (req) {
+      delete window._nativeBridge.pendingRequests[rid];
+      try { req.reject(new Error(reason || 'cancel: 用户取消')); } catch (e) {}
+    }
+  });
+  _activeRequests.clear();
+}
+
 async function apiRequest(url, method, headers, body) {
   console.log('[API] ' + method + ' ' + url);
   if (hasNativeBridge()) {
-    const requestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-    if (state.generating) state.currentRequestId = requestId;
+    const requestId = _newRequestId();
+    const timeoutMs = _requestTimeoutMs(url);
+    _activeRequests.add(requestId);
     return new Promise((resolve, reject) => {
-      window._nativeBridge.pendingRequests[requestId] = { resolve, reject };
+      let timer = null;
+      const done = function (fn, v) {
+        if (timer) { clearTimeout(timer); timer = null; }
+        _activeRequests.delete(requestId);
+        fn(v);
+      };
+      window._nativeBridge.pendingRequests[requestId] = {
+        resolve: function (v) { done(resolve, v); },
+        reject: function (e) { done(reject, e); },
+      };
       NativeBridge.httpRequest(requestId, url, method,
         JSON.stringify(headers), JSON.stringify(body || {}));
-      // 超时兜底: 原生回调丢失/挂起时 120s 强制失败, 避免 Promise 永不 settle
-      setTimeout(function() {
+      timer = setTimeout(function() {
         if (window._nativeBridge.pendingRequests[requestId]) {
           delete window._nativeBridge.pendingRequests[requestId];
-          reject(new Error('请求超时（120s）'));
+          _activeRequests.delete(requestId);
+          if (hasNativeBridge() && NativeBridge.cancelRequest) {
+            try { NativeBridge.cancelRequest(requestId); } catch (e) {}
+          }
+          reject(new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's）'));
         }
-      }, 120000);
+      }, timeoutMs);
     }).then(function(resp) {
       console.log('[API] < ' + resp.status + ' ' + String(resp.body).slice(0, 500));
       if (resp.status >= 400) console.log('[API-ERR] ' + String(resp.body).slice(0, 2000));
@@ -354,19 +393,32 @@ async function apiRequest(url, method, headers, body) {
 // multipart 请求(edits 图生图, WebView fetch CORS 限制, 走原生)
 async function apiRequestMultipart(url, method, headers, fields, files) {
   if (hasNativeBridge() && NativeBridge.httpRequestMultipart) {
-    const requestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-    if (state.generating) state.currentRequestId = requestId;
+    const requestId = _newRequestId();
+    const timeoutMs = _requestTimeoutMs(url);
     const payload = JSON.stringify({ fields: fields || {}, files: files || [] });
+    _activeRequests.add(requestId);
     return new Promise((resolve, reject) => {
-      window._nativeBridge.pendingRequests[requestId] = { resolve, reject };
+      let timer = null;
+      const done = function (fn, v) {
+        if (timer) { clearTimeout(timer); timer = null; }
+        _activeRequests.delete(requestId);
+        fn(v);
+      };
+      window._nativeBridge.pendingRequests[requestId] = {
+        resolve: function (v) { done(resolve, v); },
+        reject: function (e) { done(reject, e); },
+      };
       NativeBridge.httpRequestMultipart(requestId, url, method, JSON.stringify(headers), payload);
-      // 超时兜底: 原生回调丢失/挂起时 120s 强制失败, 避免 Promise 永不 settle
-      setTimeout(function() {
+      timer = setTimeout(function() {
         if (window._nativeBridge.pendingRequests[requestId]) {
           delete window._nativeBridge.pendingRequests[requestId];
-          reject(new Error('请求超时（120s）'));
+          _activeRequests.delete(requestId);
+          if (hasNativeBridge() && NativeBridge.cancelRequest) {
+            try { NativeBridge.cancelRequest(requestId); } catch (e) {}
+          }
+          reject(new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's）'));
         }
-      }, 120000);
+      }, timeoutMs);
     });
   }
   // fallback: 浏览器 multipart(可能有 CORS,但尽力)
@@ -401,11 +453,28 @@ function applyTheme() {
   if (toggle) toggle.checked = state.theme === 'dark';
 }
 
+// 设置页开关(checkbox 驱动): 以开关的勾选状态为准
 function toggleTheme() {
   const toggle = document.getElementById('darkModeToggle');
-  state.theme = toggle.checked ? 'dark' : 'light';
+  if (toggle) state.theme = toggle.checked ? 'dark' : 'light';
+  else state.theme = state.theme === 'light' ? 'dark' : 'light';
   localStorage.setItem('gpt_theme', state.theme);
   applyTheme();
+}
+
+// 顶栏按钮(纯切换, 不依赖设置页 checkbox 是否存在)
+function cycleTheme() {
+  state.theme = state.theme === 'light' ? 'dark' : 'light';
+  localStorage.setItem('gpt_theme', state.theme);
+  applyTheme();
+  animateThemeIcon();
+}
+function animateThemeIcon() {
+  const btn = document.getElementById('themeBtn');
+  if (!btn) return;
+  btn.classList.remove('spin');
+  void btn.offsetWidth; // 强制重排以重启动画
+  btn.classList.add('spin');
 }
 
 // ===== Profile 管理（多 API 配置）=====
@@ -818,9 +887,10 @@ function loadSettings() {
   state.negativePrompt = localStorage.getItem('gpt_negPrompt') || '';
   state.style = localStorage.getItem('gpt_style') || '';
 
-  state.customSizes = JSON.parse(localStorage.getItem('gpt_customSizes') || '[]');
-  state.presets = JSON.parse(localStorage.getItem('gpt_presets') || '[]');
-  state.promptHistory = JSON.parse(localStorage.getItem('gpt_promptHistory') || '[]');
+  // 裸 JSON.parse 遇到损坏数据会抛错并中断整个 DOMContentLoaded → 白屏, 统一兜底
+  state.customSizes = safeParseJSON('gpt_customSizes', []);
+  state.presets = safeParseJSON('gpt_presets', []);
+  state.promptHistory = safeParseJSON('gpt_promptHistory', []);
   state.aiPresetPrompt = localStorage.getItem('gpt_aiPresetPrompt') || '';
   state.aiOptimizePrompt = localStorage.getItem('gpt_aiOptimizePrompt') || '';
   state.reversePresetPrompt = localStorage.getItem('gpt_reversePresetPrompt') || '';
@@ -1049,9 +1119,12 @@ function switchTab(page) {
 function toggleParams() {
   const grid = document.getElementById('imageParams');
   const header = document.querySelector('.param-header');
-  if (grid) grid.classList.toggle('open');
-  if (header) header.classList.toggle('open', !!grid && grid.classList.contains('open'));
-  header.classList.toggle('open');
+  if (!grid) return;
+  const open = grid.classList.toggle('open');
+  if (header) {
+    header.classList.toggle('open', open);
+    header.setAttribute('aria-expanded', String(open));
+  }
 }
 
 function setSize(btn) {
@@ -1533,7 +1606,7 @@ function pickImage() {
 
 function handleFileSelect(e) {
   const files = Array.from(e.target.files || []);
-  if (!files.length) { state._lastFile = null; return; }
+  if (!files.length) { return; }
   files.forEach(f => {
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -1974,9 +2047,16 @@ async function refinePreviewWithImage() {
   const img = document.getElementById('previewImage');
   const src = img && img.src;
   if (!src) { showToast('无图片可完善', 'error'); return; }
-  jsLog('I', 'Vision', '完善(预览): src=' + (src ? src.length : 0) + ', previewItem.isEdit=' + (state.previewItem ? state.previewItem.isEdit : 'none') + ', hasRef=' + state.references.length);
+  // 先快照 previewItem: closePreview 会把它置 null, 而 refinePromptWithImage 依赖它取参考原图
+  const item = state.previewItem;
+  jsLog('I', 'Vision', '完善(预览): src=' + (src ? src.length : 0) + ', previewItem.isEdit=' + (item ? item.isEdit : 'none') + ', hasRef=' + state.references.length);
   closePreview();
-  await refinePromptWithImage(src);
+  state.previewItem = item; // 临时恢复供下游取 refSavedPath
+  try {
+    await refinePromptWithImage(src);
+  } finally {
+    state.previewItem = null;
+  }
 }
 
 // 预览图(历史图) vs 参考原图 分屏对比查看 — 由 openRefCompare 判断是否能拿到原图
@@ -1984,7 +2064,9 @@ function openRefComparePreview() {
   const img = document.getElementById('previewImage');
   const src = img && img.src;
   if (!src) { showToast('无图片可对比', 'error'); return; }
+  const item = state.previewItem; // 同 refinePreviewWithImage: closePreview 会清掉, 下游要读 refSavedPath
   closePreview();
+  state.previewItem = item; // 由 closeHistoryCompare 负责最终释放
   openRefCompare(src);
 }
 
@@ -2433,7 +2515,7 @@ function buildResponsesEditBody(prompt) {
     const refs = state.references.length ? state.references : [{ b64: state.refImageB64, name: state.refImageName || 'reference.png' }];
     body.input = [];
     refs.forEach(r => {
-      body.input.push({ type: 'input_image', image_url: 'data:image/png;base64,' + r.b64 });
+      body.input.push({ type: 'input_image', image_url: 'data:' + (r.mime || 'image/png') + ';base64,' + r.b64 });
     });
     body.input.push({ type: 'input_text', text: prompt });
   }
@@ -2624,21 +2706,19 @@ function updateTaskStatus(text, type) {
 
 function cancelGeneration() {
   state.generating = false;
-  if (hasNativeBridge() && state.currentRequestId) {
-    NativeBridge.cancelRequest(state.currentRequestId);
-    // JS 侧立即 reject 挂起的请求, 让 generate() 的 await 抛错走 catch/finally, 恢复 UI
-    const req = window._nativeBridge.pendingRequests[state.currentRequestId];
-    if (req) {
-      delete window._nativeBridge.pendingRequests[state.currentRequestId];
-      req.reject(new Error('cancel: 用户取消'));
-    }
-  }
-  const btn = document.getElementById('generateBtn');
-  btn.disabled = false;
-  btn.querySelector('span').textContent = '开始生成';
-  document.getElementById('genStatus').classList.add('hidden');
   state.currentRequestId = null;
-  clearTaskStatus();
+  // 中断所有进行中的请求(含 n>1 并发与视频轮询), 并让 await 抛错走 generate() 的 catch/finally
+  cancelAllRequests('cancel: 用户取消');
+  const btn = document.getElementById('generateBtn');
+  if (btn) {
+    btn.disabled = false;
+    const sp = btn.querySelector('span');
+    if (sp) sp.textContent = '开始生成';
+  }
+  const st = document.getElementById('genStatus');
+  if (st) st.classList.add('hidden');
+  updateTaskStatus('已取消', 'idle');
+  showToast('已取消');
 }
 
 // ===== 自动落盘(应用私有目录, 免权限; 生成即存) — 异步桥, 避免大 base64 同步解码阻塞 JS 主线程 =====
@@ -2907,6 +2987,19 @@ async function copyImageToClipboard(btn) {
 }
 
 // ===== 历史管理 =====
+// localStorage 读改写串行化(见 saveToHistory)
+let _historyWriteQueue = Promise.resolve();
+function safeParseJSON(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const v = JSON.parse(raw);
+    return v === null || v === undefined ? fallback : v;
+  } catch (e) {
+    jsLog('W', 'Storage', '数据损坏已重置: ' + key);
+    return fallback;
+  }
+}
 function getHistory() {
   try {
     return JSON.parse(localStorage.getItem('gpt_history') || '[]');
@@ -2936,12 +3029,31 @@ async function saveToHistory(item) {
     const ref = state.references[0];
     _fileImageCacheSet(item.refSavedPath, 'data:' + (ref.mime || 'image/png') + ';base64,' + ref.b64);
   }
-  const history = getHistory();
   // 已有落盘文件则不存大 base64(只存路径), 避免 localStorage 超配额
   if (item.savedPath) { delete item.b64; }
-  history.unshift(item);
-  if (history.length > 120) history.length = 120;
-  try { localStorage.setItem('gpt_history', JSON.stringify(history)); } catch (e) { jsLog('E', 'History', '保存历史失败: ' + e.message); }
+  // 读-改-写必须串行: 并发生成(n>1)或生成中触发其它保存时, 交错读写会互相覆盖丢记录,
+  // 而被覆盖那条的落盘文件仍在私有目录 → 变成无法从 UI 删除的孤儿文件
+  _historyWriteQueue = _historyWriteQueue.then(function () {
+    const history = getHistory();
+    history.unshift(item);
+    if (history.length > 120) history.length = 120;
+    try {
+      localStorage.setItem('gpt_history', JSON.stringify(history));
+    } catch (e) {
+      // 配额不足: 优先丢最旧的带内联 b64 的记录, 保住新记录
+      jsLog('E', 'History', '历史写入超配额, 尝试清理内联大图: ' + e.message);
+      const pruned = history.filter(h => h.savedPath || !h.b64);
+      const keep = pruned.length ? pruned : history.slice(0, 20);
+      try {
+        localStorage.setItem('gpt_history', JSON.stringify(keep));
+        showToast('存储空间不足，已自动清理旧记录');
+      } catch (e2) {
+        jsLog('E', 'History', '保存历史失败: ' + e2.message);
+        showToast('历史保存失败：存储空间不足', 'error');
+      }
+    }
+  });
+  return _historyWriteQueue;
 }
 
 function loadHistory() {
@@ -3013,7 +3125,14 @@ function loadHistory() {
     // 关键: 120 张 × 3MB PNG 全量解码常驻会把 WebView 渲染进程内存打爆(闪退) + 主线程连续 big image decode(卡顿)
     // → 只在进入视口时才读, 且全局最多 3 路并发
     if (pendingRead) {
-      lazyLoadImage(div, item.savedPath, div.querySelector('img'));
+      const im = div.querySelector('img');
+      if (im) {
+        lazyLoadImage(div, item.savedPath, im);
+      } else {
+        // 视频没有 <img>, 用 onLoaded 回调写入 <video>.src, 否则视频历史缩略图永久黑块
+        const vd = div.querySelector('video');
+        if (vd) lazyLoadImage(div, item.savedPath, null, function (src) { if (src && vd.isConnected) vd.src = src; });
+      }
     }
   });
   renderRefHistory();
@@ -3136,10 +3255,14 @@ function deleteHistoryByTs(ts) {
   const history = getHistory();
   const idx = history.findIndex(h => h.timestamp === ts);
   if (idx < 0) return;
-  // 删除前先清理落盘文件(应用私有目录)
+  // 删除前先清理落盘文件(应用私有目录), 含图生图留存的参考原图, 否则永久成为孤儿文件
   const item = history[idx];
-  if (item && item.savedPath && hasNativeBridge() && NativeBridge.deleteSavedFile) {
-    try { NativeBridge.deleteSavedFile(item.savedPath); } catch (e) {}
+  if (item && hasNativeBridge() && NativeBridge.deleteSavedFile) {
+    [item.savedPath, item.refSavedPath].forEach(function (pth) {
+      if (!pth) return;
+      try { NativeBridge.deleteSavedFile(pth); } catch (e) {}
+      invalidateFileCache(pth);
+    });
   }
   history.splice(idx, 1);
   localStorage.setItem('gpt_history', JSON.stringify(history));
@@ -3180,14 +3303,6 @@ function animateRemoveHistory(ts) {
       setTimeout(function() { x.style.transition = ''; }, 260);
     });
   }, 250);
-}
-
-function deleteHistoryItem(idx) {
-  const history = getHistory();
-  history.splice(idx, 1);
-  localStorage.setItem('gpt_history', JSON.stringify(history));
-  loadHistory();
-  vibrate(30);
 }
 
 // 收藏 / 取消收藏历史图片
@@ -3243,6 +3358,17 @@ async function reuseHistoryItem(ts) {
 
 function clearHistory() {
   showConfirmDialog('清空历史', '确定清空所有历史记录？此操作不可撤销。', () => {
+    // 先删所有落盘文件, 否则清空历史后私有目录里全是孤儿文件(真机上已堆积上百 MB)
+    const all = getHistory();
+    if (hasNativeBridge() && NativeBridge.deleteSavedFile) {
+      all.forEach(function (h) {
+        [h.savedPath, h.refSavedPath].forEach(function (pth) {
+          if (!pth) return;
+          try { NativeBridge.deleteSavedFile(pth); } catch (e) {}
+          invalidateFileCache(pth);
+        });
+      });
+    }
     localStorage.removeItem('gpt_history');
     loadHistory();
     showToast('历史已清空');
@@ -3310,6 +3436,8 @@ function closeHistoryCompare(e) {
   if (e && e.target !== document.getElementById('compareModal')) return;
   document.getElementById('compareModal').classList.add('hidden');
   state.historyCompareA = null;
+  // 对比可能由预览页进入(openRefComparePreview 临时保留了 previewItem), 关闭时一并释放
+  state.previewItem = null;
 }
 
 // 对比分割条拖拽
@@ -3955,16 +4083,6 @@ function copyPrompt(id) {
   });
 }
 
-// 分享焚决 (复制可导入的分享文本) — 保留函数但按钮已隐藏
-function sharePrompt(id) {
-  const p = findPromptById(id);
-  if (!p) return;
-  const shareText = '【焚决】' + p.name + '\n分类:' + getPromptCatLabel(p.category) + '\n提示词:\n' + p.prompt + '\n\n— 来自 GPTImage Studio';
-  copyText(shareText).then(function(ok) {
-    showToast(ok ? '分享文本已复制' : '复制失败', ok ? 'ok' : 'error');
-  });
-}
-
 // 按当前视图查找焚决 (预设库或我的库)
 function findPromptById(id) {
   if (state.promptLibView === 'preset') {
@@ -3986,10 +4104,6 @@ function toggleFavPrompt(id) {
   localStorage.setItem('gpt_favPrompts', JSON.stringify(state.favPrompts));
   renderPrompts();
   renderManageBar();
-}
-
-function getFavCount() {
-  return state.favPrompts.filter(fid => getAllPrompts().some(p => p.id === fid)).length;
 }
 
 // ===== 焚决管理 (多选/批量) =====

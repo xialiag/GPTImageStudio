@@ -64,11 +64,19 @@ class MainActivity : AppCompatActivity() {
 
         webView = findViewById(R.id.webview)
 
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
+        // 不直接给 WebView 加 padding: #app 用 100dvh, 不受 view padding 影响,
+        // 原生 padding 会让 #app 超出内容区 → 底栏被推出可视区(真机只露出 5px)。
+        // 改为把 insets 注入 CSS 变量, 由页面自己用 --safe-top/--safe-bottom 布局。
+        ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            lastInsetTop = bars.top
+            lastInsetBottom = maxOf(bars.bottom, ime.bottom)
+            // insets 监听早于页面加载, 此时 evaluateJavascript 会丢; 由 onPageFinished 兜底重放
+            if (pageLoaded) injectInsets()
             insets
         }
+        webView.isFocusableInTouchMode = true
 
         bridge = ImageBridge(this, webView)
         Logger.init(getExternalFilesDir(null)?.resolve("logs"))
@@ -129,6 +137,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                pageLoaded = true
+                injectInsets() // 页面就绪后才注入, 否则 evaluateJavascript 无效
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
                 if (url.startsWith("http://") || url.startsWith("https://")) {
@@ -138,6 +152,22 @@ class MainActivity : AppCompatActivity() {
                 return false
             }
         }
+    }
+
+    @Volatile private var lastInsetTop = 0
+    @Volatile private var lastInsetBottom = 0
+    @Volatile private var pageLoaded = false
+
+    /** 把系统栏高度写进 CSS 变量, 由页面自己控制安全区(避免与原生 padding 双重计算)
+     *  注意单位: getInsets 返回物理像素, 而 CSS 里的 px 是 CSS 像素 → 必须除以 density,
+     *  否则高 DPR 屏上安全区被放大 2.5~3 倍, 顶部出现大片空白。 */
+    private fun injectInsets() {
+        val d = resources.displayMetrics.density
+        val topCss = lastInsetTop / d
+        val bottomCss = lastInsetBottom / d
+        val js = "document.documentElement.style.setProperty('--inset-top','${topCss}px');" +
+            "document.documentElement.style.setProperty('--inset-bottom','${bottomCss}px');"
+        webView.post { webView.evaluateJavascript(js, null) }
     }
 
     private fun openImagePicker() {
@@ -177,10 +207,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // 先释放桥(取消所有 OkHttp/关闭 IO 线程池), 再销毁 WebView.
+        // 反序会让仍在跑的读图任务 postResult 到已 destroy 的 WebView.
+        bridge.release()
         webView.removeJavascriptInterface("NativeBridge")
         webView.stopLoading()
         webView.destroy()
-        bridge.release()
         super.onDestroy()
     }
 }

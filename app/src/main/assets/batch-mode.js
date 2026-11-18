@@ -271,6 +271,23 @@
       .catch(() => showToast('复制失败', 'error'));
   }
 
+  // 设置/恢复当前参考图。generateImageEdit 读的是 state.references（不是 refImageB64），
+  // 且 state 是 app.js 的 const，不挂 window —— 旧的 `window.state ? ...` 判定恒假，导致每张都用同一张图。
+  function applyRefImage(f) {
+    if (typeof state === 'undefined') return null;
+    const prevRefs = state.references;
+    state.references = [{ b64: f.b64, name: f.name, mime: f.mime || 'image/png' }];
+    state.refImageB64 = f.b64;
+    state.refImageName = f.name;
+    return prevRefs;
+  }
+  function restoreRefImage(prevRefs) {
+    if (typeof state === 'undefined') return;
+    if (prevRefs) state.references = prevRefs;
+    state.refImageB64 = null;
+    state.refImageName = null;
+  }
+
   // ===== 生成 =====
   // 逐张处理（供主 app 驱动）
   async function processNext(prompt) {
@@ -278,11 +295,13 @@
     const f = BM.files[BM.index];
     BM.running = true;
     try {
-      const prevB64 = window.state ? state.refImageB64 : null;
-      const prevName = window.state ? state.refImageName : null;
-      if (window.state) { state.refImageB64 = f.b64; state.refImageName = f.name; }
-      const imgs = await generateImageEdit(prompt);
-      if (window.state) { state.refImageB64 = prevB64; state.refImageName = prevName; }
+      const prevRefs = applyRefImage(f);
+      let imgs;
+      try {
+        imgs = await generateImageEdit(prompt);
+      } finally {
+        restoreRefImage(prevRefs);
+      }
       BM.results[f.id] = imgs;
       renderGrid();
       renderFooter();
@@ -307,11 +326,13 @@
     while (BM.index < BM.files.length) {
       const f = BM.files[BM.index];
       try {
-        const prevB64 = window.state ? state.refImageB64 : null;
-        const prevName = window.state ? state.refImageName : null;
-        if (window.state) { state.refImageB64 = f.b64; state.refImageName = f.name; }
-        const imgs = await generateImageEdit(prompt);
-        if (window.state) { state.refImageB64 = prevB64; state.refImageName = prevName; }
+        const prevRefs = applyRefImage(f);
+        let imgs;
+        try {
+          imgs = await generateImageEdit(prompt);
+        } finally {
+          restoreRefImage(prevRefs);
+        }
         BM.results[f.id] = imgs;
         renderGrid();
         renderFooter();
