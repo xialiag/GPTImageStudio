@@ -148,31 +148,6 @@ document.addEventListener('DOMContentLoaded', () => {
 window._nativeBridge = {
   pendingRequests: {},
 
-  invoke(method, ...args) {
-    return new Promise((resolve, reject) => {
-      const requestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-      this.pendingRequests[requestId] = { resolve, reject };
-
-      if (method === 'httpRequest' || method === 'httpStream') {
-        const [url, httpMethod, headers, body] = args;
-        NativeBridge.httpRequest(requestId, url, httpMethod,
-          typeof headers === 'string' ? headers : JSON.stringify(headers),
-          typeof body === 'string' ? body : JSON.stringify(body || {}));
-      } else if (method === 'saveImage') {
-        NativeBridge.saveImage(args[0], args[1]);
-        resolve();
-      } else if (method === 'saveImageFromUrl') {
-        NativeBridge.saveImageFromUrl(args[0], args[1]);
-        resolve();
-      } else if (method === 'vibrate') {
-        NativeBridge.vibrate(args[0] || 50);
-        resolve();
-      } else {
-        resolve();
-      }
-    });
-  },
-
   // 原生侧以 JSON 字符串传参(JSONObject.quote), 这里解析成对象
   onResult(requestId, dataStr) {
     const req = this.pendingRequests[requestId];
@@ -186,21 +161,6 @@ window._nativeBridge = {
   onError(requestId, message) {
     const req = this.pendingRequests[requestId];
     if (req) { req.reject(new Error(message)); delete this.pendingRequests[requestId]; }
-  },
-
-  onStreamStart(requestId) {
-    const req = this.pendingRequests[requestId];
-    if (req && req.onChunk) req.onChunk(''); // signal start
-  },
-
-  onStreamChunk(requestId, chunk) {
-    const req = this.pendingRequests[requestId];
-    if (req && req.onChunk) req.onChunk(chunk);
-  },
-
-  onStreamEnd(requestId) {
-    const req = this.pendingRequests[requestId];
-    if (req && req.onDone) req.onDone();
   },
 
   openPicker() {
@@ -2971,18 +2931,31 @@ async function saveResultImage(btnOrSrc, ts) {
   }
 }
 
-async function copyImageToClipboard(btn) {
-  try {
-    const src = btn.dataset.src;
-    const resp = await fetch(src);
-    const blob = await resp.blob();
-    await navigator.clipboard.write([
-      new ClipboardItem({ [blob.type]: blob })
-    ]);
-    showToast('已复制到剪贴板');
-  } catch {
-    showToast('复制失败', 'error');
+// 统一图片复制: WebView 是 file:// 来源(非安全上下文), navigator.clipboard.write 图片必然失败,
+// 必须优先走原生桥(落 cache + FileProvider + ClipData.newUri)
+function copyImageSrc(src, onDone) {
+  const done = function (ok) {
+    if (typeof onDone === 'function') onDone(ok);
+    showToast(ok ? '已复制到剪贴板' : '复制失败', ok ? 'ok' : 'error');
+  };
+  if (!src) { done(false); return; }
+  const m = /^data:([^;]+);base64,(.*)$/.exec(src || '');
+  if (m && hasNativeBridge() && NativeBridge.copyImageToClipboard) {
+    try { done(!!NativeBridge.copyImageToClipboard(m[2], m[1])); return; } catch (e) {}
   }
+  // 非 data URL 或原生不可用: 尽力走浏览器 API
+  (async function () {
+    try {
+      const resp = await fetch(src);
+      const blob = await resp.blob();
+      await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+      done(true);
+    } catch (e) { done(false); }
+  })();
+}
+
+async function copyImageToClipboard(btn) {
+  copyImageSrc(btn && btn.dataset ? btn.dataset.src : btn);
 }
 
 // ===== 历史管理 =====
@@ -3492,6 +3465,16 @@ function closePreview(e) {
   if (e && e.target !== document.getElementById('previewModal')) return;
   document.getElementById('previewModal').classList.add('hidden');
   state.previewItem = null;
+}
+
+function copyImageFromPreview() {
+  const img = document.getElementById('previewImage');
+  const vid = document.getElementById('previewVideo');
+  const isVideo = vid && !vid.classList.contains('hidden');
+  if (isVideo) { showToast('视频暂不支持复制', 'error'); return; }
+  const src = img && img.src;
+  if (!src) { showToast('无图片可复制', 'error'); return; }
+  copyImageSrc(src);
 }
 
 function copyPromptFromPreview() {

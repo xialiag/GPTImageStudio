@@ -268,8 +268,9 @@
   }
 
   function copyResult(src) {
-    fetch(src)
-      .then(r => r.blob())
+    // 复用主 app 的统一实现(原生优先, file:// 下 navigator.clipboard.write 图片必然失败)
+    if (typeof copyImageSrc === 'function') { copyImageSrc(src); return; }
+    fetch(src).then(r => r.blob())
       .then(blob => navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]))
       .then(() => showToast('已复制到剪贴板'))
       .catch(() => showToast('复制失败', 'error'));

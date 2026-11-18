@@ -147,53 +147,6 @@ class ImageBridge(
     }
 
     @JavascriptInterface
-    fun httpStream(requestId: String, url: String, method: String, headersJson: String, bodyJson: String) {
-        thread(start = true, isDaemon = true) {
-            try {
-                val client = getOkHttpClient().newBuilder()
-                    .readTimeout(5, TimeUnit.MINUTES)
-                    .build()
-                val headers = JSONObject(headersJson)
-                val body = if (method == "POST" && bodyJson.isNotEmpty()) {
-                    bodyJson.toRequestBody("application/json".toMediaType())
-                } else null
-
-                val requestBuilder = Request.Builder().url(url).method(method, body)
-                headers.keys().forEach { key ->
-                    requestBuilder.addHeader(key, headers.getString(key))
-                }
-
-                val response = client.newCall(requestBuilder.build()).execute()
-                if (!response.isSuccessful) {
-                    postError(requestId, "HTTP ${response.code}: ${response.body?.string() ?: ""}")
-                    return@thread
-                }
-
-                postStreamStart(requestId)
-
-                val reader = response.body?.charStream() ?: run {
-                    postError(requestId, "No response body")
-                    return@thread
-                }
-
-                val buffer = CharArray(4096)
-                while (true) {
-                    val read = reader.read(buffer)
-                    if (read == -1) break
-                    val chunk = String(buffer, 0, read)
-                    postStreamChunk(requestId, chunk)
-                }
-
-                reader.close()
-                response.close()
-                postStreamEnd(requestId)
-            } catch (e: Exception) {
-                postError(requestId, e.message ?: "Stream error")
-            }
-        }
-    }
-
-    @JavascriptInterface
     fun cancelRequest(requestId: String) {
         activeCalls.remove(requestId)?.let { call ->
             try { call.cancel() } catch (e: Exception) { Log.w(TAG, "cancelRequest failed: ${e.message}") }
@@ -672,31 +625,8 @@ class ImageBridge(
         }
     }
 
-    private fun postStreamStart(requestId: String) {
-        activity.runOnUiThread {
-            webView.evaluateJavascript(
-                "window._nativeBridge.onStreamStart('$requestId')", null
-            )
-        }
-    }
 
-    private fun postStreamChunk(requestId: String, chunk: String) {
-        // 手写转义漏掉 \t/\u2028/U+0000 等, 会让 evaluateJavascript 抛 SyntaxError 并卡住流式输出
-        val jsArg = org.json.JSONObject.quote(chunk)
-        activity.runOnUiThread {
-            webView.evaluateJavascript(
-                "window._nativeBridge.onStreamChunk('$requestId', $jsArg)", null
-            )
-        }
-    }
 
-    private fun postStreamEnd(requestId: String) {
-        activity.runOnUiThread {
-            webView.evaluateJavascript(
-                "window._nativeBridge.onStreamEnd('$requestId')", null
-            )
-        }
-    }
 
     private fun postCallback(method: String, arg: String) {
         webView.evaluateJavascript("window._nativeBridge.$method($arg)", null)
@@ -725,6 +655,32 @@ class ImageBridge(
             true
         } catch (e: Exception) {
             Log.e(TAG, "copyToClipboard failed: ${e.message}")
+            false
+        }
+    }
+
+    /** 复制图片到系统剪贴板。WebView 是 file:// 来源(非安全上下文), navigator.clipboard.write(图片) 必然失败,
+     *  只能走原生: 把 base64 落到 cache 目录 → FileProvider 生成 content:// → ClipData.newUri。 */
+    @JavascriptInterface
+    fun copyImageToClipboard(base64Data: String, mime: String): Boolean {
+        return try {
+            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+            val dir = File(activity.cacheDir, "clipboard").apply { mkdirs() }
+            val ext = when (mime) { "image/jpeg" -> "jpg"; "image/webp" -> "webp"; "image/gif" -> "gif"; else -> "png" }
+            val f = File(dir, "clip_${System.currentTimeMillis()}.$ext")
+            // 清掉上一次的临时图, 避免 cache 目录堆积
+            dir.listFiles()?.forEach { old -> if (old != f && System.currentTimeMillis() - old.lastModified() > 60_000) runCatching { old.delete() } }
+            f.writeBytes(bytes)
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                activity, "${activity.packageName}.fileprovider", f
+            )
+            val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = android.content.ClipData.newUri(activity.contentResolver, "image", uri)
+            cm.setPrimaryClip(clip)
+            Logger.i(TAG, "图片已复制到剪贴板: ${f.name} ${bytes.size}B")
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "copyImageToClipboard failed", e)
             false
         }
     }
