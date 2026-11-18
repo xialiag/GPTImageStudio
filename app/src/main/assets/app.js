@@ -2165,38 +2165,37 @@ async function generateBatch(prompt) {
   const status = document.getElementById('genStatus');
   const statusText = document.getElementById('genStatusText');
   const resultArea = document.getElementById('resultArea');
+  // 批处理会编辑每张图, 不能带画板蒙版(否则 N 张全被局部编辑)
+  const savedMask = state.maskB64;
+  state.maskB64 = null;
   btn.disabled = true;
-  btn.querySelector('span').textContent = '生成中...';
+  const sp = btn.querySelector('span');
+  if (sp) sp.textContent = '生成中...';
   status.classList.remove('hidden');
   resultArea.classList.add('hidden');
   updateTaskStatus('批处理生成中...', 'running');
 
-  const results = [];
-  for (let i = 0; i < files.length; i++) {
-    if (!state.generating) break;
-    statusText.textContent = `处理中 ${i + 1}/${files.length}...`;
-    updateTaskStatus(`处理中 ${i + 1}/${files.length}...`, 'running');
-    state.refImageB64 = files[i].b64;
-    state.refImageName = files[i].name;
-    try {
-      const imgs = await generateImageEdit(prompt);
-      results.push(...imgs);
-    } catch (e) {
-      showToast(files[i].name + ' 失败: ' + e.message, 'error');
-    }
+  try {
+    // 进度/逐格结果/保存按钮都由 BatchMode 维护, 这里不再自己跑循环(旧实现双轨,
+    // 批处理 UI 的进度条与「全部保存」永远不更新)
+    if (statusText) statusText.textContent = '处理中 0/' + files.length + '...';
+    const r = await BatchMode.run(prompt);
+    const summary = r.cancelled
+      ? '已取消，完成 ' + r.ok + '/' + r.total
+      : '批处理完成 · ' + r.ok + '/' + r.total + ' 成功';
+    updateTaskStatus(summary, r.cancelled ? 'idle' : 'done');
+  } catch (e) {
+    jsLog('E', 'Batch', '批处理异常: ' + e.message);
+    updateTaskStatus('批处理失败: ' + e.message, 'error');
+    showToast('批处理失败: ' + e.message, 'error');
+  } finally {
+    state.maskB64 = savedMask;
+    state.generating = false;
+    btn.disabled = false;
+    if (sp) sp.textContent = '开始生成';
+    status.classList.add('hidden');
+    loadHistory();
   }
-
-  if (results.length > 0) displayResults(results);
-  updateTaskStatus('批处理完成，共 ' + results.length + ' 张', 'done');
-  // 批处理完成后刷新历史页
-  loadHistory();
-  state.generating = false;
-  btn.disabled = false;
-  btn.querySelector('span').textContent = '开始生成';
-  status.classList.add('hidden');
-  state.refImageB64 = null;
-  state.refImageName = null;
-  state.maskB64 = null;
 }
 
 // ===== 视频生成 (异步任务基元) =====

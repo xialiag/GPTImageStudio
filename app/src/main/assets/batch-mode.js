@@ -254,13 +254,17 @@
   }
 
   function saveAll() {
+    let n = 0;
     BM.files.forEach(f => {
       const res = BM.results[f.id];
-      if (res && res.length) {
-        const src = res[0].b64 ? 'data:image/png;base64,' + res[0].b64 : res[0].url;
-        saveOne(src);
-      }
+      if (!res || !res.length) return;
+      // n>1 时一张原图会出多张结果, 全部保存, 否则只存第一张
+      res.forEach(function (r) {
+        const src = r.b64 ? 'data:image/png;base64,' + r.b64 : r.url;
+        if (src) { saveOne(src); n++; }
+      });
     });
+    if (n) showToast('正在保存 ' + n + ' 张');
   }
 
   function copyResult(src) {
@@ -315,36 +319,48 @@
   }
 
   // 一键跑完全部（主 app 在 isActive() 时可调用）
+  /** 执行整批。返回 {total, ok, failed, cancelled}。
+   *  取消方式: 主 app 的取消按钮把 state.generating 置 false, 本循环每轮检查后停止。 */
   async function run(prompt) {
-    if (!BM.files.length) { showToast('请先添加图片', 'error'); return; }
-    if (BM.running) return;
+    if (!BM.files.length) { showToast('请先添加图片', 'error'); return { total: 0, ok: 0, failed: 0, cancelled: false }; }
+    if (BM.running) return { total: BM.files.length, ok: 0, failed: 0, cancelled: true };
     BM.index = 0;
     BM.results = {};
     renderGrid();
     renderProgress(0, BM.files.length);
+    const total = BM.files.length;
     let failed = 0;
-    while (BM.index < BM.files.length) {
-      const f = BM.files[BM.index];
-      try {
-        const prevRefs = applyRefImage(f);
-        let imgs;
+    let cancelled = false;
+    try {
+      while (BM.index < total) {
+        // 主 app 取消(或页面切走)时停止: generateImageEdit 已被 cancelAllRequests reject
+        if (typeof state !== 'undefined' && !state.generating) { cancelled = true; break; }
+        const f = BM.files[BM.index];
         try {
-          imgs = await generateImageEdit(prompt);
-        } finally {
-          restoreRefImage(prevRefs);
+          const prevRefs = applyRefImage(f);
+          let imgs;
+          try {
+            imgs = await generateImageEdit(prompt);
+          } finally {
+            restoreRefImage(prevRefs);
+          }
+          BM.results[f.id] = imgs;
+          renderGrid();
+          renderFooter();
+        } catch (e) {
+          if (typeof state !== 'undefined' && !state.generating) { cancelled = true; break; }
+          failed++;
+          showToast(f.name + ' 失败: ' + e.message, 'error');
         }
-        BM.results[f.id] = imgs;
-        renderGrid();
-        renderFooter();
-      } catch (e) {
-        failed++;
-        showToast(f.name + ' 失败: ' + e.message, 'error');
+        BM.index++;
+        renderProgress(Math.min(BM.index, total), total);
       }
-      BM.index++;
-      renderProgress(Math.min(BM.index, BM.files.length), BM.files.length);
+    } finally {
+      hideProgress();
     }
-    hideProgress();
-    showToast('批处理完成 · ' + (BM.files.length - failed) + '/' + BM.files.length + ' 成功');
+    const ok = BM.index - failed;
+    if (!cancelled) showToast('批处理完成 · ' + ok + '/' + total + ' 成功');
+    return { total: total, ok: ok, failed: failed, cancelled: cancelled };
   }
 
   // ===== 工具 =====
