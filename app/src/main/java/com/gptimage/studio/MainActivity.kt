@@ -178,7 +178,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         webView.removeJavascriptInterface("NativeBridge")
+        webView.stopLoading()
         webView.destroy()
+        bridge.release()
         super.onDestroy()
     }
 }

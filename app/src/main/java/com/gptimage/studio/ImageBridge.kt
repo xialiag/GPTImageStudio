@@ -32,6 +32,8 @@ import java.io.FileOutputStream
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
@@ -43,6 +45,16 @@ class ImageBridge(
 ) {
     private val prefs = activity.getSharedPreferences("gpt_image_studio", Context.MODE_PRIVATE)
     private val TAG = "ImageBridge"
+
+    // 落盘/读图走有界线程池: 历史页一次会并发请求 40+ 张图, 每张 new Thread 会瞬间把
+    // 进程线程数打到几百并同时持有整份字节+Base64 副本, 是卡顿与 OOM 的直接来源
+    private val fileIo = (Executors.newFixedThreadPool(3) as ThreadPoolExecutor).apply {
+        setKeepAliveTime(15, TimeUnit.SECONDS)
+        allowCoreThreadTimeOut(true)
+        setRejectedExecutionHandler { r, _ -> // 队列满时在调用线程执行, 不丢任务
+            r.run()
+        }
+    }
 
     // Allow self-signed certs for custom proxies
     private val insecureTrustManager = object : X509TrustManager {
@@ -460,10 +472,15 @@ class ImageBridge(
             ""
         }
     }
+    // ===== 落盘/读图桥 =====
+    fun release() {
+        fileIo.shutdownNow()
+    }
+
     // ===== 异步落盘/读图桥 (大 base64/大文件走后台线程, 避免同步桥阻塞 JS 主线程) =====
     @JavascriptInterface
     fun saveToPrivateDirAsync(requestId: String, base64Data: String, filename: String) {
-        thread(start = true, isDaemon = true) {
+        fileIo.execute {
             try {
                 val bytes = Base64.decode(base64Data, Base64.DEFAULT)
                 val file = saveToAppDir(bytes, filename)
@@ -481,12 +498,12 @@ class ImageBridge(
 
     @JavascriptInterface
     fun readSavedFileAsync(requestId: String, path: String) {
-        thread(start = true, isDaemon = true) {
+        fileIo.execute {
             try {
                 val f = File(path)
                 if (!f.exists()) {
                     postResult(requestId, JSONObject().apply { put("result", "") }.toString())
-                    return@thread
+                    return@execute
                 }
                 val bytes = f.readBytes()
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -609,9 +626,12 @@ class ImageBridge(
     }
 
     private fun postResult(requestId: String, data: String) {
+        // data 可能是任意 API 响应体(含 U+2028/U+2029/裸换行/引号), 直接拼进 JS 会语法报错并使回调静默丢失
+        // → 用 JSONObject.quote 生成合法 JS 字符串字面量, 由 JS 侧 JSON.parse
+        val jsArg = org.json.JSONObject.quote(data)
         activity.runOnUiThread {
             webView.evaluateJavascript(
-                "window._nativeBridge.onResult('$requestId', $data)", null
+                "window._nativeBridge.onResult('$requestId', $jsArg)", null
             )
         }
     }
@@ -634,10 +654,11 @@ class ImageBridge(
     }
 
     private fun postStreamChunk(requestId: String, chunk: String) {
-        val escaped = chunk.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "")
+        // 手写转义漏掉 \t/\u2028/U+0000 等, 会让 evaluateJavascript 抛 SyntaxError 并卡住流式输出
+        val jsArg = org.json.JSONObject.quote(chunk)
         activity.runOnUiThread {
             webView.evaluateJavascript(
-                "window._nativeBridge.onStreamChunk('$requestId', '$escaped')", null
+                "window._nativeBridge.onStreamChunk('$requestId', $jsArg)", null
             )
         }
     }

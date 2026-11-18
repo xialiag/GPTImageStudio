@@ -174,9 +174,14 @@ window._nativeBridge = {
     });
   },
 
-  onResult(requestId, data) {
+  // 原生侧以 JSON 字符串传参(JSONObject.quote), 这里解析成对象
+  onResult(requestId, dataStr) {
     const req = this.pendingRequests[requestId];
-    if (req) { req.resolve(data); delete this.pendingRequests[requestId]; }
+    if (!req) return;
+    delete this.pendingRequests[requestId];
+    let data;
+    try { data = JSON.parse(dataStr); } catch (e) { data = dataStr; }
+    req.resolve(data);
   },
 
   onError(requestId, message) {
@@ -232,17 +237,50 @@ function bridgeInvoke(method, ...args) {
   });
 }
 // ===== 读图缓存: path -> dataURL (避免历史/参考图历史每次切页全量重读大图) =====
-const _fileImageCache = {};
+// 必须有上限: 一张 3MB 的 PNG 转 dataURL 约 4MB 字符串, 缓存全部 116 张 = 460MB+
+// JS 堆, 触发 OOM 杀进程(表现为闪退/切页长时间卡死)。按总字节数 LRU 淘汰。
+const _fileImageCache = new Map();
+let _fileImageCacheBytes = 0;
+const FILE_CACHE_MAX_BYTES = 32 * 1024 * 1024; // 32MB, 约容纳 8~10 张原图
+const _fileImageInflight = new Map();
+function _fileImageCacheSet(path, dataUrl) {
+  if (!path || typeof dataUrl !== 'string' || !dataUrl) return;
+  const prev = _fileImageCache.get(path);
+  if (prev) { _fileImageCache.delete(path); _fileImageCacheBytes -= prev.length; }
+  // 单张就超上限(视频/超大图): 不入缓存, 由 <img> 自行持有, 避免反复换出仍有峰值堆积
+  if (dataUrl.length > FILE_CACHE_MAX_BYTES) return;
+  _fileImageCache.set(path, dataUrl);
+  _fileImageCacheBytes += dataUrl.length;
+  while (_fileImageCacheBytes > FILE_CACHE_MAX_BYTES && _fileImageCache.size > 0) {
+    const oldest = _fileImageCache.keys().next().value;
+    _fileImageCacheBytes -= _fileImageCache.get(oldest).length;
+    _fileImageCache.delete(oldest);
+  }
+}
 function cachedReadFile(path) {
   if (!path) return Promise.resolve('');
-  if (_fileImageCache[path]) return Promise.resolve(_fileImageCache[path]);
-  return bridgeInvoke('readSavedFileAsync', path).then(function(read) {
-    if (read) _fileImageCache[path] = read;
-    return read;
-  }).catch(function() { return ''; });
+  const hit = _fileImageCache.get(path);
+  if (hit) { // LRU: 命中即移到队尾
+    _fileImageCache.delete(path);
+    _fileImageCache.set(path, hit);
+    return Promise.resolve(hit);
+  }
+  // 同一路径并发读(历史页 + 预览 + 参考图同时请求)只发一次桥调用, 否则会并发解码多份副本
+  const inflight = _fileImageInflight.get(path);
+  if (inflight) return inflight;
+  const p = bridgeInvoke('readSavedFileAsync', path).then(function(read) {
+    _fileImageCacheSet(path, read);
+    return read || '';
+  }).catch(function() { return ''; }).finally(function() {
+    _fileImageInflight.delete(path);
+  });
+  _fileImageInflight.set(path, p);
+  return p;
 }
 function invalidateFileCache(path) {
-  if (path) delete _fileImageCache[path];
+  if (!path) return;
+  const prev = _fileImageCache.get(path);
+  if (prev) { _fileImageCache.delete(path); _fileImageCacheBytes -= prev.length; }
 }
 
 // ===== 浏览器环境 HTTP 请求 =====
@@ -2891,12 +2929,12 @@ async function saveToHistory(item) {
   }
   // 落盘成功 → 把 base64 填入读图缓存(生成后切历史页立即显示, 无需重读文件)
   if (item.savedPath && item.b64) {
-    _fileImageCache[item.savedPath] = 'data:image/' + (item.format || 'png') + ';base64,' + item.b64;
+    _fileImageCacheSet(item.savedPath, 'data:image/' + (item.format || 'png') + ';base64,' + item.b64);
   }
   // 图生图参考原图同样填缓存(供"原图对比"快速显示)
   if (item.refSavedPath && state.references.length && state.references[0]) {
     const ref = state.references[0];
-    _fileImageCache[item.refSavedPath] = 'data:' + (ref.mime || 'image/png') + ';base64,' + ref.b64;
+    _fileImageCacheSet(item.refSavedPath, 'data:' + (ref.mime || 'image/png') + ';base64,' + ref.b64);
   }
   const history = getHistory();
   // 已有落盘文件则不存大 base64(只存路径), 避免 localStorage 超配额
@@ -2935,7 +2973,9 @@ function loadHistory() {
   filtered.forEach((item, idx) => {
     const isVideo = item.kind === 'video';
     // 视频: 有落盘路径优先读本地(防外链过期), 无则用 url; 图片走现有 b64/url
-    let src = item.b64 ? `data:image/${item.format || 'png'};base64,${item.b64}` : (isVideo && item.savedPath ? '' : item.url);
+    // 优先走落盘文件懒加载: item.b64 是整张图的 base64, 直接内联进 innerHTML 会让
+    // 120 张图在同一帧全部解码常驻(卡顿 + OOM 闪退)
+    let src = (item.savedPath && !isVideo) ? '' : (item.b64 ? `data:image/${item.format || 'png'};base64,${item.b64}` : (isVideo && item.savedPath ? '' : item.url));
     // 有落盘路径但无 base64(省内存): 从磁盘读(参考 Image Studio, 历史不存大图)
     let pendingRead = false;
     if (!src && item.savedPath && hasNativeBridge() && NativeBridge.readSavedFileAsync) {
@@ -2952,8 +2992,10 @@ function loadHistory() {
     const div = document.createElement('div');
     div.className = 'history-item' + (isFav ? ' faved' : '');
     div.setAttribute('data-ts', item.timestamp);
+    // 未读到图前不写空 src(空 src 会让浏览器把当前页面 URL 当成图片去加载)
+    const mediaSrc = src || '';
     div.innerHTML = `
-      ${isVideo ? '<video src="' + src + '" controls playsinline preload="metadata"></video>' : '<img src="' + src + '" alt="" loading="lazy">'}
+      ${isVideo ? '<video src="' + src + '" controls playsinline preload="metadata"></video>' : '<img' + (mediaSrc ? ' src="' + mediaSrc + '"' : '') + ' alt="" loading="lazy">'}
       <span class="hi-badge ${item.isEdit ? 'edit' : (isVideo ? 'video' : 'gen')}">${isVideo ? '视频' : (item.isEdit ? '图生图' : '文生图')}</span>
       <div class="hi-prompt">${escapeHtml(item.prompt)}</div>
       <button class="hi-fav ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();toggleFavHistory(${favKey})" title="收藏">${favIcon}</button>
@@ -2967,16 +3009,60 @@ function loadHistory() {
       openPreview(item, curSrc);
     };
     grid.appendChild(div);
-    // 落盘历史图(无 b64 缺省内存): 缓存读文件填充(首次读后缓存, 避免每次切页全量重读)
+    // 落盘历史图(无 b64 缺省内存): 缓存读文件填充
+    // 关键: 120 张 × 3MB PNG 全量解码常驻会把 WebView 渲染进程内存打爆(闪退) + 主线程连续 big image decode(卡顿)
+    // → 只在进入视口时才读, 且全局最多 3 路并发
     if (pendingRead) {
-      cachedReadFile(item.savedPath).then(read => {
-        if (!read || !div.isConnected) return;
-        const im = div.querySelector('img');
-        if (im) im.src = read;
-      });
+      lazyLoadImage(div, item.savedPath, div.querySelector('img'));
     }
   });
   renderRefHistory();
+}
+
+// 图片懒加载器: 进入视口 + 全局并发 <=3 才发桥调用
+// 120 张 × 3MB PNG 全量解码常驻会把 WebView 渲染进程内存打爆(闪退) + 主线程连续大图解码(卡顿)
+const _histImgIO = { active: 0, queue: [], io: null };
+function _histPump() {
+  while (_histImgIO.active < 3 && _histImgIO.queue.length) {
+    const job = _histImgIO.queue.shift();
+    _histImgIO.active++;
+    cachedReadFile(job.path).then(function(read) {
+      if (!job.el.isConnected) return;
+      // 回调抛错不能让槽位泄漏(否则并发数永久卡死, 之后所有图都不加载)
+      try {
+        if (job.onLoaded) job.onLoaded(read || '');
+        else if (read && job.img && job.img.isConnected) job.img.src = read;
+      } catch (e) { console.error('lazy image paint error', e); }
+    }).catch(function() {}).finally(function() {
+      _histImgIO.active--;
+      _histPump();
+    });
+  }
+}
+function _ensureHistObserver() {
+  if (_histImgIO.io) return _histImgIO.io;
+  _histImgIO.io = new IntersectionObserver(function(entries) {
+    entries.forEach(function(en) {
+      if (!en.isIntersecting) return;
+      _histImgIO.io.unobserve(en.target);
+      const p = en.target.dataset.imgPath;
+      if (!p) return;
+      const job = { el: en.target, path: p, img: en.target.querySelector('img') };
+      if (en.target._onImgLoaded) job.onLoaded = en.target._onImgLoaded;
+      _histImgIO.queue.push(job);
+      _histPump();
+    });
+  }, { root: null, rootMargin: '300px' });
+  return _histImgIO.io;
+}
+// onLoaded(read): 自定义渲染回调; 不传则直接填 img.src
+function lazyLoadImage(el, path, img, onLoaded) {
+  if (!path || !el) return;
+  const cached = _fileImageCache.get(path);
+  if (cached) { onLoaded ? onLoaded(cached) : (img && (img.src = cached)); return; }
+  el.dataset.imgPath = path;
+  el._onImgLoaded = onLoaded || null;
+  _ensureHistObserver().observe(el);
 }
 
 // ===== 参考图历史 (用户管理, 不自动删) =====
@@ -2988,23 +3074,24 @@ function renderRefHistory() {
   try { rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]'); } catch (e) {}
   if (count) count.textContent = rh.length + ' 张';
   grid.innerHTML = '';
-  // 限 20 张 + 异步读大文件(参考图常为大幅图, 同步读会卡 UI)
+  // 限 20 张, 走统一懒加载(避免 20 张大图同时解码)
   rh.slice(0, 20).forEach((item, i) => {
     const div = document.createElement('div');
     div.className = 'ref-history-item';
+    const path = item && item.savedPath;
+    const paint = function(src) {
+      if (!div.isConnected) return;
+      div.innerHTML = (src ? '<img src="' + src + '" alt="参考图">' : '<div class="ref-history-placeholder">无图</div>')
+        + '<span class="hi-del" onclick="deleteRefHistoryItem(' + i + ')">✕</span>';
+    };
     div.innerHTML = '<div class="ref-history-placeholder">加载中…</div>'
       + '<span class="hi-del" onclick="deleteRefHistoryItem(' + i + ')">✕</span>';
     grid.appendChild(div);
+    if (!path) { paint(''); return; }
     if (hasNativeBridge() && NativeBridge.readSavedFileAsync) {
-      cachedReadFile(item.savedPath).then(src => {
-        if (!div.isConnected) return;
-        div.innerHTML = (src ? '<img src="' + src + '" alt="参考图">' : '<div class="ref-history-placeholder">无图</div>')
-          + '<span class="hi-del" onclick="deleteRefHistoryItem(' + i + ')">✕</span>';
-      });
+      lazyLoadImage(div, path, null, paint);
     } else {
-      const src = (hasNativeBridge() && NativeBridge.readSavedFile) ? NativeBridge.readSavedFile(item.savedPath) : '';
-      div.innerHTML = (src ? '<img src="' + src + '" alt="参考图">' : '<div class="ref-history-placeholder">无图</div>')
-        + '<span class="hi-del" onclick="deleteRefHistoryItem(' + i + ')">✕</span>';
+      paint('');
     }
   });
 }
@@ -3453,10 +3540,11 @@ function vibrate(ms = 50) {
   }
 }
 
+// 纯字符串替换, 不创建 DOM 节点(焚决/历史渲染每页调用上千次, createElement 会明显拖慢主线程)
+const _HTML_ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+  if (str === null || str === undefined) return '';
+  return String(str).replace(/[&<>"']/g, function(c) { return _HTML_ESC[c]; });
 }
 
 // ===== 键盘快捷键 =====

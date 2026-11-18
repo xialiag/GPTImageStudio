@@ -5,6 +5,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /** 一条带全局自增 seq 的日志(seq 供调试服务器增量拉取) */
 data class LogLine(
@@ -25,8 +28,11 @@ data class LogLine(
  */
 object Logger {
     private val logs = ConcurrentLinkedDeque<LogLine>()
-    private val seqGen = java.util.concurrent.atomic.AtomicLong(1)
+    private val seqGen = AtomicLong(1)
     private const val MAX_LOGS = 1000
+    private const val QUEUE_CAPACITY = 4096
+    private const val FLUSH_INTERVAL_MS = 200L
+    private const val FLUSH_MAX_LINES = 200
     private val timeFormat = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue() = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
     }
@@ -40,15 +46,23 @@ object Logger {
     @Volatile private var logDir: File? = null
     private val fileLock = Any()
 
+    // 异步落盘: 同步 appendText 每行都要 open/write/close 磁盘 IO, 历史页批量读图与 HTTP 日志
+    // 叠加时会拖住调用线程(主线程)造成卡顿/ANR。改单消费者线程 + 批量 flush。
+    private val writeQueue = LinkedBlockingQueue<String>(QUEUE_CAPACITY)
+    @Volatile private var writer: Thread? = null
+
     /** 初始化日志目录(应用启动时调用; 清理 7 天前日志) */
     fun init(dir: File?) {
         if (dir == null) return
         try {
             dir.mkdirs()
             synchronized(fileLock) { logDir = dir }
+            ensureWriter()
             val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
-            dir.listFiles { f -> f.name.startsWith("debug_") && f.name.endsWith(".log") && f.lastModified() < cutoff }
-                ?.forEach { runCatching { it.delete() } }
+            Thread {
+                dir.listFiles { f -> f.name.startsWith("debug_") && f.name.endsWith(".log") && f.lastModified() < cutoff }
+                    ?.forEach { runCatching { it.delete() } }
+            }.apply { isDaemon = true }.start()
         } catch (_: Exception) {}
     }
 
@@ -62,18 +76,59 @@ object Logger {
         logs.addLast(line)
         while (logs.size > MAX_LOGS) logs.pollFirst()
         Log.println(lc, "GPTImage/$tag", msg)
-        writeToFile(line)
+        // 队列满时丢弃而非阻塞调用线程(日志绝不能拖慢 UI)
+        if (logDir != null) {
+            writeQueue.offer("${fileTimeFormat.get().format(System.currentTimeMillis())} [$line]\n")
+        }
     }
 
-    private fun writeToFile(line: LogLine) {
-        try {
-            val dir = logDir ?: return
-            val day = dayFormat.get().format(System.currentTimeMillis())
-            val file = File(dir, "debug_$day.log")
-            synchronized(fileLock) {
-                file.appendText("${fileTimeFormat.get().format(System.currentTimeMillis())} [$line]\n")
+    private fun ensureWriter() {
+        if (writer != null) return
+        synchronized(this) {
+            if (writer != null) return
+            val t = Thread({ drainLoop() }, "LoggerWriter")
+            t.isDaemon = true
+            t.start()
+            writer = t
+        }
+    }
+
+    private fun drainLoop() {
+        val batch = ArrayList<String>(FLUSH_MAX_LINES)
+        while (!Thread.currentThread().isInterrupted) {
+            try {
+                val first = writeQueue.poll(60, TimeUnit.SECONDS) ?: continue
+                batch.add(first)
+                val deadline = System.currentTimeMillis() + FLUSH_INTERVAL_MS
+                while (batch.size < FLUSH_MAX_LINES) {
+                    val remain = deadline - System.currentTimeMillis()
+                    if (remain <= 0) break
+                    val next = writeQueue.poll(remain, TimeUnit.MILLISECONDS) ?: break
+                    batch.add(next)
+                }
+                flush(batch)
+            } catch (_: InterruptedException) {
+                flush(batch)
+                return
+            } catch (_: Throwable) {
+                batch.clear()
             }
-        } catch (_: Exception) {}
+        }
+    }
+
+    private fun flush(batch: ArrayList<String>) {
+        if (batch.isEmpty()) return
+        try {
+            val dir = logDir
+            if (dir != null) {
+                val file = File(dir, "debug_${dayFormat.get().format(System.currentTimeMillis())}.log")
+                val text = batch.joinToString("")
+                synchronized(fileLock) { file.appendText(text) }
+            }
+        } catch (_: Exception) {
+        } finally {
+            batch.clear()
+        }
     }
 
     /** 取最近 N 条 */
