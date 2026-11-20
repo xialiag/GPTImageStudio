@@ -139,6 +139,11 @@ document.addEventListener('DOMContentLoaded', () => {
   var sh = document.getElementById('sizeH');
   if (sw) sw.addEventListener('blur', setSizeFromInput);
   if (sh) sh.addEventListener('blur', setSizeFromInput);
+  // 初始页是生成页, 吸底生成条要显式展示(其余页由 switchTab 控制)
+  const initDock = document.getElementById('actionDock');
+  if (initDock) initDock.classList.add('show');
+  // 初始无参考图 → 反推工具收起
+  if (typeof renderRefList === 'function') renderRefList();
   // 初始化为完成 → 隐藏启动蒙层 (替代 WebView 默认白屏)
   const bl = document.getElementById('bootLoading');
   if (bl) { bl.classList.add('hidden'); setTimeout(function(){ if (bl && bl.parentNode) bl.parentNode.removeChild(bl); }, 400); }
@@ -1074,6 +1079,9 @@ function switchTab(page) {
   const btn = document.querySelector(`.nav-btn[data-page="${page}"]`);
   if (target) target.classList.add('active');
   if (btn) btn.classList.add('active');
+  // 生成按钮只属于生成页: 切到历史/焚决/设置时隐藏吸底条(参考图历史页也属于生成流程, 同样隐藏)
+  const dock = document.getElementById('actionDock');
+  if (dock) dock.classList.toggle('show', page === 'generate');
   // 参考图历史页归属"历史"tab(底部高亮 history)
   if (page === 'refhistory') {
     const hb = document.querySelector('.nav-btn[data-page="history"]');
@@ -1305,9 +1313,22 @@ function savePromptHistory(prompt) {
   renderPromptHistory();
 }
 
+// 历史提示词折叠: 默认收起, 只用一行标题占据首屏
+function togglePromptHistory() {
+  const sec = document.getElementById('promptHistorySection');
+  if (!sec) return;
+  const collapsed = sec.classList.toggle('collapsed');
+  localStorage.setItem('gpt_promptHistoryCollapsed', collapsed ? '1' : '0');
+}
+
 function renderPromptHistory() {
   const container = document.getElementById('promptHistoryList');
   if (!container) return;
+  // 计数徽标: 收起时也能知道有多少条
+  const cnt = document.getElementById('promptHistoryCount');
+  if (cnt) cnt.textContent = state.promptHistory.length ? '· ' + state.promptHistory.length : '';
+  const sec = document.getElementById('promptHistorySection');
+  if (sec && localStorage.getItem('gpt_promptHistoryCollapsed') === '0') sec.classList.remove('collapsed');
   container.innerHTML = '';
   state.promptHistory.slice(0, 10).forEach(p => {
     const isFav = state.favPromptHistory.includes(p);
@@ -1657,6 +1678,9 @@ function renderRefList() {
     list.appendChild(div);
   });
   if (area) area.style.borderStyle = state.references.length ? 'solid' : 'dashed';
+  // 反推工具需要有图才有意义: 无参考图时收起, 避免首屏被 4 个大按钮占满
+  const tools = document.getElementById('refTools');
+  if (tools) tools.classList.toggle('hidden', state.references.length === 0);
 }
 
 // 剪切板粘贴图片作参考图 (Ctrl+V / 长按粘贴)
@@ -2124,7 +2148,7 @@ async function generate() {
     clearInterval(heartbeat);
     state.generating = false;
     btn.disabled = false;
-    btn.querySelector('span').textContent = '开始生成';
+    restoreGenerateBtnLabel();
     status.classList.add('hidden');
   }
 }
@@ -2168,7 +2192,7 @@ async function generateBatch(prompt) {
     state.maskB64 = savedMask;
     state.generating = false;
     btn.disabled = false;
-    if (sp) sp.textContent = '开始生成';
+    restoreGenerateBtnLabel();
     status.classList.add('hidden');
     loadHistory();
   }
@@ -2330,6 +2354,15 @@ function setTaskType(type) {
   if (refHint) refHint.textContent = state.taskType === 'video'
       ? '（可选，图生视频：第1张为首帧，第2张为尾帧）'
       : '（可选，图生图，支持多图）';
+  // 批处理只对图片有效: 视频模式下整块隐藏(避免用户开了批处理却只得到一个视频)
+  // 批处理 UI 由 BatchMode 动态插在参考图区之后(#batchModeSection)
+  const batchBox = document.getElementById('batchModeSection');
+  if (batchBox) {
+    batchBox.classList.toggle('hidden', state.taskType === 'video');
+    if (state.taskType === 'video' && typeof BatchMode !== 'undefined' && BatchMode.isActive()) {
+      BatchMode.setEnabled(false); // 退出批处理, 恢复单图参考区
+    }
+  }
 }
 
 // 视频参数 setter (index.html pill/按钮)
@@ -2689,6 +2722,13 @@ function updateTaskStatus(text, type) {
 }
 
 
+/** 生成按钮空闲态文案: 必须跟随任务类型, 否则视频模式生成完会错显示"开始生成" */
+function restoreGenerateBtnLabel() {
+  const sp = document.querySelector('#generateBtn span');
+  if (!sp) return;
+  sp.textContent = state.taskType === 'video' ? '生成视频' : '开始生成';
+}
+
 function cancelGeneration() {
   state.generating = false;
   state.currentRequestId = null;
@@ -2698,7 +2738,7 @@ function cancelGeneration() {
   if (btn) {
     btn.disabled = false;
     const sp = btn.querySelector('span');
-    if (sp) sp.textContent = '开始生成';
+    restoreGenerateBtnLabel();
   }
   const st = document.getElementById('genStatus');
   if (st) st.classList.add('hidden');

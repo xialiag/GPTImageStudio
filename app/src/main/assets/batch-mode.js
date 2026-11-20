@@ -116,6 +116,7 @@
 
     const sec = document.createElement('div');
     sec.className = 'section bm-sec';
+    sec.id = 'batchModeSection';
     sec.innerHTML = [
 '      <div class="bm-head">',
 '        <label class="label" style="margin:0">批处理模式</label>',
@@ -404,6 +405,14 @@
     },
     isActive() {
       return BM.active;
+    },
+    /** 程序化开关(切到视频模式时需强制退出批处理) */
+    setEnabled(on) {
+      const tog = document.getElementById('bmToggle');
+      if (!tog) return;
+      if (tog.checked === !!on) return;
+      tog.checked = !!on;
+      tog.dispatchEvent(new Event('change'));
     },
     getFiles() {
       return BM.files.slice();

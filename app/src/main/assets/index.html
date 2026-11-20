@@ -68,24 +68,31 @@
           <label class="label">提示词</label>
           <textarea id="promptInput" class="textarea" rows="3" placeholder="描述你想生成的图片&#10;例如: 一只橘猫坐在窗台上，窗外是城市夜景，赛博朋克风格"></textarea>
           <div class="textarea-actions">
-            <div style="display:flex;gap:4px">
-              <button class="btn-icon" onclick="clearPrompt()" title="清空">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-              </button>
-              <button class="btn-icon" onclick="optimizePrompt()" title="AI 优化提示词" style="color:var(--accent)">
+            <!-- 带文字标签: 纯图标新用户看不懂(原为 ✕/⚡/✎ 三个无说明按钮) -->
+            <div class="ta-tools">
+              <button class="ta-tool" onclick="optimizePrompt()" title="用 AI 把当前提示词改写得更详细">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                AI 优化
               </button>
-              <button class="btn-icon" onclick="editAiOptimizePreset()" title="编辑 AI 优化提示词预设">
+              <button class="ta-tool" onclick="editAiOptimizePreset()" title="编辑「AI 优化」使用的系统提示词">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                优化规则
+              </button>
+              <button class="ta-tool ta-tool-ghost" onclick="clearPrompt()" title="清空提示词">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                清空
               </button>
             </div>
             <span class="char-count" id="charCount">0</span>
           </div>
-          <!-- 提示词历史 -->
-          <div class="prompt-history" id="promptHistorySection">
-            <div class="prompt-history-header">
-              <span class="param-label">历史提示词</span>
-              <button class="btn-sm" onclick="clearPromptHistory()" style="font-size:10px">清空</button>
+          <!-- 提示词历史(默认收起: 常驻展开会挤掉首屏的参考图与生成入口) -->
+          <div class="prompt-history collapsed" id="promptHistorySection">
+            <div class="prompt-history-header" onclick="togglePromptHistory()">
+              <span class="param-label">历史提示词 <span class="ph-count" id="promptHistoryCount"></span></span>
+              <span class="ph-right">
+                <button class="btn-sm" onclick="event.stopPropagation();clearPromptHistory()" style="font-size:10px">清空</button>
+                <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </span>
             </div>
             <div class="prompt-history-list" id="promptHistoryList"></div>
           </div>
@@ -102,7 +109,7 @@
               </svg>
               <span>点击上传参考图</span>
             </div>
-            <div class="ref-tools">
+            <div class="ref-tools" id="refTools">
               <div class="ref-tools-head">AI 反推工具</div>
               <div class="ref-tools-grid">
                 <button class="ref-tool" onclick="reversePromptFromRef()">
@@ -124,8 +131,6 @@
               </div>
             </div>
           </div>
-          <!-- 批处理容器 -->
-          <div id="batchContainer"></div>
         </div>
 
         <!-- 参数面板 -->
@@ -296,23 +301,6 @@
           </div>
         </div>
 
-        <!-- 生成按钮 -->
-        <div class="section">
-          <button class="btn-generate" id="generateBtn" onclick="generate()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-            </svg>
-            <span>开始生成</span>
-          </button>
-        </div>
-
-        <!-- 生成状态 -->
-        <div class="gen-status hidden" id="genStatus">
-          <div class="gen-spinner"></div>
-          <span id="genStatusText">生成中...</span>
-          <button class="btn-sm" onclick="cancelGeneration()">取消</button>
-        </div>
-
         <!-- 结果区 -->
         <div class="result-area hidden" id="resultArea">
           <div class="result-grid" id="resultGrid"></div>
@@ -366,7 +354,9 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>
           </svg>
-          <span>暂无历史记录</span>
+          <span>还没有生成过图片</span>
+          <span class="history-empty-hint">生成的图片会自动保存在这里</span>
+          <button class="btn-sm btn-accent" onclick="switchTab('generate')">去生成第一张</button>
         </div>
         <div class="history-grid" id="historyGrid"></div>
       </div>
@@ -589,6 +579,21 @@
       </div>
     </div>
   </main>
+
+  <!-- ===== 生成操作条(吸底, 只在生成页显示; 用户无需滚到底部就能生成) ===== -->
+  <div class="action-dock" id="actionDock">
+    <div class="gen-status hidden" id="genStatus">
+      <div class="gen-spinner"></div>
+      <span id="genStatusText">生成中...</span>
+      <button class="btn-sm gen-cancel" onclick="cancelGeneration()">取消</button>
+    </div>
+    <button class="btn-generate" id="generateBtn" onclick="generate()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+      </svg>
+      <span>开始生成</span>
+    </button>
+  </div>
 
   <!-- ===== 底部导航 ===== -->
   <nav id="bottombar">
