@@ -601,15 +601,26 @@ function classifyModelMeta(m) {
 // 端点协议 → 驱动名 (决定 请求端点/body/轮询 方式)
 function driverOf(m) {
   const s = ((m && m.supported_endpoint_types) || []).join(',');
+  const id = ((m && m.id) || '');
   if (/OpenAI video format/.test(s)) return 'openai_video';
   if (/doubao/i.test(s)) return 'doubao_video';
   if (/hailuo/i.test(s)) return 'hailuo_video';
   if (/wan/i.test(s)) return 'wan_video';
   if (/vidu/i.test(s)) return 'vidu_video';
   if (/happyhorse/i.test(s)) return 'happyhorse_video';
-  if (/kling|lip-sync|motion|digital|omni-video/i.test(s)) return 'kling_video';
+  if (/kling|lip-sync|motion|digital|omni-video|extend|avatar|effects|custom-elements|multi-elements/i.test(s)) return 'kling_video';
   if (/grok|官方格式/.test(s)) return 'grok_video';
   if (/pix/i.test(s)) return 'pix_video';
+  // 端点标签缺失/未收录时按 model id 兜底(实测中转站有 16 个视频模型 supported_endpoint_types 为空)
+  if (/veo|sora/i.test(id)) return 'openai_video';
+  if (/seedance/i.test(id)) return 'doubao_video';
+  if (/kling/i.test(id)) return 'kling_video';
+  if (/^wan/i.test(id)) return 'wan_video';
+  if (/^vidu/i.test(id)) return 'vidu_video';
+  if (/hailuo|happyhorse/i.test(id)) return 'happyhorse_video';
+  if (/^pixverse/i.test(id)) return 'pix_video';
+  if (/grok-imagine-video/i.test(id)) return 'grok_video';
+  if (/muse-video/i.test(id)) return 'openai_video';
   if (/image-generation|dall-e-3|images-generations/i.test(s)) return 'openai_images';
   if (/image-edit|OpenAI image edit/i.test(s)) return 'openai_image_edit';
   if (/gemini/i.test(s)) return 'gemini_image';
@@ -2643,7 +2654,7 @@ async function pollVideoTask(pollUrl, id, timeoutMs) {
       return data;
     }
     if (status === 'failed' || status === 'error' || status === 'cancelled') {
-      throw new Error(data.message || data.error?.message || '视频生成失败: ' + status);
+      throw new Error(errorMessageOf(data, resp) || ('视频生成失败: ' + status));
     }
     // 进度反馈: 显示排队/处理中状态与已等待秒数
     const elapsed = Math.round((Date.now() - started) / 1000);
@@ -2670,13 +2681,50 @@ function buildVideoBody(prompt, driver) {
       body.last_frame_image = 'data:' + (state.references[1].mime || 'image/png') + ';base64,' + state.references[1].b64;
     }
   }
-  if (driver === 'openai_video') {
-    body.size = ratio === '1:1' ? 'mid' : (ratio === '9:16' ? 'portrait' : (ratio === '16:9' ? 'landscape' : ratio));
-    body.seconds = duration;
-  } else {
-    body.aspect_ratio = ratio;
-    body.duration = duration;
-    body.size = ratio;
+  // 各驱动参数名不同: 部分上游对未知字段直接 400(unknown_parameter), 不能一套字段全发
+  switch (driver) {
+    case 'openai_video':
+      // OpenAI 风格: size 是枚举(portrait/landscape/mid), 时长叫 seconds
+      body.size = ratio === '1:1' ? 'mid' : (ratio === '9:16' ? 'portrait' : (ratio === '16:9' ? 'landscape' : ratio));
+      body.seconds = duration;
+      break;
+    case 'doubao_video':
+      // 豆包 Seedance: ratio + duration
+      body.ratio = ratio;
+      body.duration = duration;
+      break;
+    case 'kling_video':
+      // 可灵: aspect_ratio + duration
+      body.aspect_ratio = ratio;
+      body.duration = duration;
+      break;
+    case 'wan_video':
+      // 通义万相: size(比例) + duration
+      body.size = ratio;
+      body.duration = duration;
+      break;
+    case 'vidu_video':
+      // Vidu: aspect_ratio + duration
+      body.aspect_ratio = ratio;
+      body.duration = duration;
+      break;
+    case 'hailuo_video':
+    case 'happyhorse_video':
+      // MiniMax 系: 只用 duration(分辨率固定/由参考图决定)
+      body.duration = duration;
+      break;
+    case 'pix_video':
+      body.aspect_ratio = ratio;
+      body.duration = duration;
+      break;
+    case 'grok_video':
+      body.aspect_ratio = ratio;
+      body.duration = duration;
+      break;
+    default:
+      // 未知驱动: 最少假设, 只发比例(不要乱发 duration/size 触发 unknown_parameter)
+      body.aspect_ratio = ratio;
+      break;
   }
   if (state.requestPolicy === 'relay') {
     if (state.seed) body.seed = parseInt(state.seed);
