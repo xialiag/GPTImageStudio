@@ -76,11 +76,18 @@ object Logger {
         logs.addLast(line)
         while (logs.size > MAX_LOGS) logs.pollFirst()
         Log.println(lc, "GPTImage/$tag", msg)
-        // 队列满时丢弃而非阻塞调用线程(日志绝不能拖慢 UI)
+        // 队列满时丢弃而非阻塞调用线程(日志绝不能拖慢 UI)。
+        // 但必须计数并在恢复后补一条警告, 否则排障时会分不清"没发生"和"丢了"。
         if (logDir != null) {
-            writeQueue.offer("${fileTimeFormat.get().format(System.currentTimeMillis())} [$line]\n")
+            val ok = writeQueue.offer("${fileTimeFormat.get().format(System.currentTimeMillis())} [$line]\n")
+            if (!ok) dropped.incrementAndGet()
         }
     }
+
+    private val dropped = AtomicLong(0)
+
+    /** 队列积压导致的丢弃条数(供 DebugServer / 设置页展示) */
+    fun droppedCount(): Long = dropped.get()
 
     private fun ensureWriter() {
         if (writer != null) return
@@ -117,6 +124,11 @@ object Logger {
     }
 
     private fun flush(batch: ArrayList<String>) {
+        // 有丢弃就补一条汇总(直接进 batch, 不再走 append 以免递归)
+        val d = dropped.getAndSet(0)
+        if (d > 0) {
+            batch.add("${fileTimeFormat.get().format(System.currentTimeMillis())} [[--][W][Logger] 日志队列积压, 已丢弃 $d 条\n")
+        }
         if (batch.isEmpty()) return
         try {
             val dir = logDir

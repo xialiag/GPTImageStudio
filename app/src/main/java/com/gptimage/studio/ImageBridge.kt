@@ -29,14 +29,10 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.X509TrustManager
 import kotlin.concurrent.thread
 
 class ImageBridge(
@@ -60,34 +56,6 @@ class ImageBridge(
         setRejectedExecutionHandler { r, _ -> // 队列满时在调用线程执行, 不丢任务
             r.run()
         }
-    }
-
-    // Allow self-signed certs for custom proxies
-    private val insecureTrustManager = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-    }
-    @Suppress("unused")
-    private val insecureSslContext by lazy {
-        SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf(insecureTrustManager), SecureRandom())
-        }
-    }
-
-    @JavascriptInterface
-    fun getApiKey(profile: String): String {
-        return prefs.getString("apikey_$profile", "") ?: ""
-    }
-
-    @JavascriptInterface
-    fun setApiKey(profile: String, key: String) {
-        prefs.edit().putString("apikey_$profile", key.trim()).apply()
-    }
-
-    @JavascriptInterface
-    fun deleteApiKey(profile: String) {
-        prefs.edit().remove("apikey_$profile").apply()
     }
 
     @JavascriptInterface
@@ -308,13 +276,19 @@ class ImageBridge(
             }
             val resolver = activity.contentResolver
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-            resolver.openOutputStream(uri)?.use { os -> os.write(bytes) } ?: return false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+            try {
+                resolver.openOutputStream(uri)?.use { os -> os.write(bytes) } ?: throw Exception("openOutputStream null")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }
+                true
+            } catch (e: Exception) {
+                // 写入失败必须删掉刚才 insert 的 pending 条目, 否则图库里留一条永不显示的孤儿(占空间且用户删不掉)
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
             }
-            true
         } catch (e: Exception) {
             Log.e(TAG, "MediaStore video save failed", e)
             false
@@ -357,22 +331,6 @@ class ImageBridge(
         }
     }
 
-    @JavascriptInterface
-    fun getDisplayMetrics(): String {
-        val dm = activity.resources.displayMetrics
-        val config = activity.resources.configuration
-        return JSONObject().apply {
-            put("widthPx", dm.widthPixels)
-            put("heightPx", dm.heightPixels)
-            put("density", dm.density.toDouble())
-            put("densityDpi", dm.densityDpi)
-            put("orientation", when (config.orientation) {
-                Configuration.ORIENTATION_LANDSCAPE -> "landscape"
-                else -> "portrait"
-            })
-        }.toString()
-    }
-
     // --- Internal helpers ---
 
     private fun getOkHttpClient(): OkHttpClient {
@@ -398,14 +356,18 @@ class ImageBridge(
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: return false
 
-            resolver.openOutputStream(uri)?.use { os ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, os)
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+            try {
+                resolver.openOutputStream(uri)?.use { os ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, os)
+                } ?: throw Exception("openOutputStream null")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }  // 同上: 不留 pending 孤儿
+                throw e
             }
             true
         } catch (e: Exception) {

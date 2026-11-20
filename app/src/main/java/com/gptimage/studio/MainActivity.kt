@@ -212,6 +212,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        // 旋转/字体/密度变化后系统栏 insets 可能变(例如横屏刘海挪到侧边而 top 不变),
+        // insets listener 不一定再次触发 → 主动重注入一次, 避免顶部沿用竖屏的留白
+        webView.post { injectInsets() }
         webView.post {
             webView.evaluateJavascript(
                 """

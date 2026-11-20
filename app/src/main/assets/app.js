@@ -4451,13 +4451,11 @@ function acquirePrompt(id) {
 // 统一复制文本：优先原生剪贴板，fallback navigator.clipboard，兜底 execCommand
 function copyText(text) {
   return new Promise((resolve) => {
-    // 1. 原生桥剪贴板 (最可靠)
+    // 1. 原生桥剪贴板 (最可靠) —— 必须检查返回值, 否则写入失败也会弹"已复制"
     if (hasNativeBridge() && typeof NativeBridge.copyToClipboard === 'function') {
       try {
-        NativeBridge.copyToClipboard(text);
-        console.log('[copy] native bridge ok');
-        resolve(true);
-        return;
+        if (NativeBridge.copyToClipboard(text)) { resolve(true); return; }
+        console.log('[copy] bridge returned false, fallback');
       } catch (e) { console.log('[copy] bridge fail', e); /* 继续 fallback */ }
     }
     // 2. navigator.clipboard

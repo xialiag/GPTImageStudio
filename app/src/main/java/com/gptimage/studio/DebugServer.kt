@@ -22,6 +22,7 @@ object DebugServer {
     private const val PORT = 19866
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
+    @Volatile private var acceptThread: Thread? = null
 
     private val startLock = Any()
 
@@ -33,7 +34,7 @@ object DebugServer {
             running = true // 先占位, 避免并发重入
         }
         Logger.init(context.getExternalFilesDir(null)?.resolve("logs"))
-        thread(isDaemon = true, name = "DebugServer") {
+        acceptThread = thread(isDaemon = true, name = "DebugServer") {
             try {
                 val ss = ServerSocket()
                 ss.reuseAddress = true
@@ -56,11 +57,16 @@ object DebugServer {
     }
 
     fun stop() {
-        synchronized(startLock) {
+        val ss = synchronized(startLock) {
             running = false
-            runCatching { serverSocket?.close() }
+            val s = serverSocket
             serverSocket = null
+            s
         }
+        runCatching { ss?.close() }
+        // 等 accept 线程真正退出再返回: 否则紧接着的 start() 可能 bind 到尚未释放的端口(EADDRINUSE)
+        runCatching { acceptThread?.join(500) }
+        acceptThread = null
     }
 
     fun isRunning(): Boolean = running
@@ -82,12 +88,13 @@ object DebugServer {
                 else -> statusHtml(query)
             }
             val ct = if (path == "/logs" && !query.contains("view=")) "application/json" else "text/html"
+            val bodyBytes = body.toByteArray()   // 只编码一次: /logs?tail=1000 可达 2MB, 双份拷贝明显
             val out = sock.getOutputStream()
-            val headers = "HTTP/1.1 200 OK\r\nContent-Type: $ct; charset=utf-8\r\n" +
-                "Access-Control-Allow-Origin: *\r\nContent-Length: ${body.toByteArray().size}\r\n" +
-                "Connection: close\r\n\r\n"
-            out.write(headers.toByteArray())
-            out.write(body.toByteArray())
+            val headerBytes = ("HTTP/1.1 200 OK\r\nContent-Type: $ct; charset=utf-8\r\n" +
+                "Access-Control-Allow-Origin: *\r\nContent-Length: ${bodyBytes.size}\r\n" +
+                "Connection: close\r\n\r\n").toByteArray()
+            out.write(headerBytes)
+            out.write(bodyBytes)
             out.flush()
         } catch (e: Exception) {
             Logger.w("DebugServer", "handle: ${e.message}")
