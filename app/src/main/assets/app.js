@@ -3623,8 +3623,18 @@ function loadHistory() {
   }
 
   if (filtered.length === 0) {
-    grid.innerHTML = history.length === 0 ? '' : '<div class="history-empty" style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:60px 20px;color:var(--fg-muted);font-size:var(--fs-sm)"><span>没有匹配的历史记录</span></div>';
-    empty.classList.remove('hidden');
+    if (history.length === 0) {
+      // 完全没生成过: 显示带引导按钮的全局空状态(#historyEmpty)
+      grid.innerHTML = '';
+      empty.classList.remove('hidden');
+    } else {
+      // 有历史但当前筛选无匹配: 只显示筛选空态, 且文案随筛选变化
+      empty.classList.add('hidden');
+      const modeLabel = { video: '视频', gen: '文生图', edit: '图生图' }[state.historyModeFilter];
+      const tip = modeLabel ? ('还没有' + modeLabel + '记录') : (state.historyFilter ? '没有匹配「' + escapeHtml(state.historyFilter) + '」的记录' : '没有符合条件的记录');
+      grid.innerHTML = '<div class="history-empty"><span>' + tip + '</span>' +
+        (state.historyModeFilter !== 'all' ? '<button class="btn-sm" onclick="setHistoryMode(\'all\')">查看全部</button>' : '') + '</div>';
+    }
     return;
   }
 
