@@ -623,6 +623,8 @@ function driverOf(m) {
   if (/^pixverse/i.test(id)) return 'pix_video';
   if (/grok-imagine-video/i.test(id)) return 'grok_video';
   if (/muse-video/i.test(id)) return 'openai_video';
+  // MJ: 元数据缺失时按 id 前缀识别(子命令全部以 mj_/mj- 开头)
+  if (/^mj[_-]/i.test(id)) return 'mj_async';
   if (/image-generation|dall-e-3|images-generations/i.test(s)) return 'openai_images';
   if (/image-edit|OpenAI image edit/i.test(s)) return 'openai_image_edit';
   if (/gemini/i.test(s)) return 'gemini_image';
@@ -2948,14 +2950,18 @@ async function generateImageViaImagesAPI(prompt, onImage) {
   images.forEach(im => onImage && onImage(im));
   const want = Math.max(1, parseInt(state.n) || 1);
   if (images.length < want) {
-    for (let i = images.length; i < want; i++) {
-      const one = { ...body, n: 1 };
-      const r2 = await apiRequest(url, 'POST', apiJsonHeaders(), one);
-      const more = parseImagesResponseRaw(r2, prompt);
+    // 并发补发而不是串行: 串行时 n=4 要等 4 次完整生成(可能数分钟)
+    const need = want - images.length;
+    const jobs = [];
+    for (let i = 0; i < need; i++) jobs.push(apiRequest(url, 'POST', apiJsonHeaders(), { ...body, n: 1 }));
+    const rs = await Promise.all(jobs.map(p => p.catch(() => null)));  // 单张失败不影响其它
+    rs.forEach(function (r2) {
+      if (!r2 || r2.status >= 400) return;
+      let more = [];
+      try { more = parseImagesResponseRaw(r2, prompt); } catch (e) { return; }
       more.forEach(im => onImage && onImage(im));
-      if (more.length) images = images.concat(more);
-      else break;
-    }
+      images = images.concat(more);
+    });
   }
   if (images.length === 0) throw new Error('未获取到生成的图片');
   await saveImagesHistory(images, prompt, false);
@@ -2968,6 +2974,14 @@ async function generateImageEdit(prompt, onImage) {
   if (!state.refImageB64) throw new Error('请先选择参考图');
   // DALL·E 3 不支持图生图
   if (state.model === 'dall-e-3') throw new Error('DALL·E 3 不支持图生图/编辑，请切换模型为 gpt-image-1');
+  // MJ 异步任务模型(与纯文生图同样的原因)
+  const editUn = unsupportedReason(state.model);
+  if (editUn) throw new Error('当前模型不支持图生图：' + editUn);
+  // 模型本身不支持编辑(如纯文生图模型): 提前告知, 而不是发出去等上游报错
+  if (!modelCapabilities(state.model).supportsEdit && state.references.length) {
+    // 仅提示, 不阻断——部分中转会把 image 参数当参考图接受
+    jsLog('W', 'Model', '模型 ' + state.model + ' 元数据未声明支持图生图, 仍尝试提交');
+  }
 
   if (state.apiMode === 'images') {
     return generateEditViaImagesAPI(prompt, onImage);
@@ -3058,14 +3072,20 @@ async function generateEditViaImagesAPI(prompt, onImage) {
   images.forEach(im => onImage && onImage(im));
   const want = Math.max(1, parseInt(state.n) || 1);
   if (images.length < want) {
-    for (let i = images.length; i < want; i++) {
-      const oneFields = { ...fields, n: '1' };
-      const r2 = await apiRequestMultipart(url, 'POST', headers, oneFields, files);
-      const more = parseImagesResponseRaw(r2, prompt);
-      more.forEach(im => onImage && onImage(im));
-      if (more.length) images = images.concat(more);
-      else break;
+    // 并发补发(串行时 n=4 要等 4 次完整编辑, 每次都要重新上传参考图, 非常慢)
+    const need = want - images.length;
+    const jobs = [];
+    for (let i = 0; i < need; i++) {
+      jobs.push(apiRequestMultipart(url, 'POST', headers, { ...fields, n: '1' }, files).catch(() => null));
     }
+    const rs = await Promise.all(jobs);
+    rs.forEach(function (r2) {
+      if (!r2 || r2.status >= 400) return;
+      let more = [];
+      try { more = parseImagesResponseRaw(r2, prompt); } catch (e) { return; }
+      more.forEach(im => onImage && onImage(im));
+      images = images.concat(more);
+    });
   }
   if (images.length === 0) throw new Error('未获取到生成的图片');
   await saveImagesHistory(images, prompt, true);
