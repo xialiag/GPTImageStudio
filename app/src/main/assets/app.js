@@ -1286,6 +1286,9 @@ function loadSettings() {
   renderWsBar();
   // 调式服务器开关状态 + 访问地址
   restoreVideoParams();
+  state.videoEndpoint = localStorage.getItem('gpt_videoEndpoint') || '';
+  const vepEl = document.getElementById('videoEndpointInput');
+  if (vepEl) vepEl.value = state.videoEndpoint;
   // 模型选择是核心操作, 但它位于「参数设置」折叠区内(.param-grid 默认 display:none)。
   // 冷启动时若不主动展开, 用户根本看不到当前用的是什么模型 → 默认展开。
   const ip0 = document.getElementById('imageParams');
@@ -2601,6 +2604,13 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 function videoEndpoint() {
   return state.videoEndpoint || '/videos';
 }
+
+/** 视频端点可由用户配置(中转站的视频接口路径各家不同, 写死 /videos 会直接 404) */
+function setVideoEndpoint(val) {
+  const v = (val || '').trim();
+  state.videoEndpoint = v;
+  localStorage.setItem('gpt_videoEndpoint', v);
+}
 function normalizeVideoDriver(driver) {
   // 未知驱动 → 用通用 OpenAI 视频格式 (最兼容中转的 OpenAI 风格)
   return driver || 'openai_video';
@@ -3551,10 +3561,20 @@ function loadHistory() {
     const q = state.historyFilter.toLowerCase();
     filtered = filtered.filter(h => (h.prompt || '').toLowerCase().includes(q));
   }
-  if (state.historyModeFilter === 'gen') filtered = filtered.filter(h => !h.isEdit);
-  else if (state.historyModeFilter === 'edit') filtered = filtered.filter(h => h.isEdit);
+  if (state.historyModeFilter === 'gen') filtered = filtered.filter(h => !h.isEdit && h.kind !== 'video');
+  else if (state.historyModeFilter === 'edit') filtered = filtered.filter(h => h.isEdit && h.kind !== 'video');
+  else if (state.historyModeFilter === 'video') filtered = filtered.filter(h => h.kind === 'video');
 
-  count.textContent = `${filtered.length} 张图片`;
+  // 计数按实际内容类型给, 不要一律说"张图片"
+  if (state.historyModeFilter === 'video') {
+    count.textContent = filtered.length + ' 段视频';
+  } else {
+    const vidCount = filtered.filter(h => h.kind === 'video').length;
+    const imgCount = filtered.length - vidCount;
+    count.textContent = vidCount && imgCount
+      ? imgCount + ' 张图片 · ' + vidCount + ' 段视频'
+      : (vidCount ? vidCount + ' 段视频' : imgCount + ' 张图片');
+  }
 
   if (filtered.length === 0) {
     grid.innerHTML = history.length === 0 ? '' : '<div class="history-empty" style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:60px 20px;color:var(--fg-muted);font-size:var(--fs-sm)"><span>没有匹配的历史记录</span></div>';

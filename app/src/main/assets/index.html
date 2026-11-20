@@ -338,6 +338,7 @@
             <button class="history-filter-btn active" data-mode="all" onclick="setHistoryMode('all')">全部</button>
             <button class="history-filter-btn" data-mode="gen" onclick="setHistoryMode('gen')">生成</button>
             <button class="history-filter-btn" data-mode="edit" onclick="setHistoryMode('edit')">编辑</button>
+            <button class="history-filter-btn" data-mode="video" onclick="setHistoryMode('video')">视频</button>
           </div>
           <div style="display:flex;gap:4px;align-items:center">
             <span class="history-count" id="historyCount">0 张图片</span>
@@ -515,6 +516,12 @@
               <button class="pill req-policy-btn" data-val="relay" onclick="setRequestPolicy('relay')">兼容中转扩展</button>
             </div>
             <span class="input-hint">标准=只发官方字段；中转扩展=额外发送 seed/negative_prompt 等</span>
+          </div>
+
+          <div class="setting-card">
+            <label class="label">视频生成端点 <span class="label-hint">（留空用默认 /videos）</span></label>
+            <input type="text" id="videoEndpointInput" class="input" placeholder="/videos" autocomplete="off" spellcheck="false" onblur="setVideoEndpoint(this.value)">
+            <span class="input-hint">中转站的视频接口路径各不相同（如 /videos、/video/generations）。创建任务 POST 到此路径，轮询 GET 此路径/{id}</span>
           </div>
         </div>
 
