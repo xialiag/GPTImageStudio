@@ -10,7 +10,7 @@ import java.net.URLDecoder
 import kotlin.concurrent.thread
 
 /**
- * 本地调试服务器: 同一 WiFi 下浏览器访问 http://<手机IP>:19864/ 实时查看运行日志。
+ * 本地调试服务器: 同一 WiFi 下浏览器访问 http://<手机IP>:19866/ 实时查看运行日志。
  *  - /json          状态 JSON
  *  - /logs?tail=N   最近 N 条日志(JSON)
  *  - /logs?after=S  增量日志(S 之后)
@@ -18,36 +18,49 @@ import kotlin.concurrent.thread
  *  - /              HTML 页面(自动刷新)
  */
 object DebugServer {
-    private const val PORT = 19864
+    // 19864 被 DDTVAndroid 占用、19865 被 BBDownAndroid 占用 → 本项目用 19866, 避免同机多 app 抢端口
+    private const val PORT = 19866
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
 
+    private val startLock = Any()
+
     fun start(context: android.content.Context) {
-        if (running) return
+        // 幂等: Activity 重建/重复调用会再进来, 旧实现在后台线程里才置 running,
+        // 检查与置位之间有窗口 → 两次 start 抢同一端口 (EADDRINUSE)
+        synchronized(startLock) {
+            if (running) return
+            running = true // 先占位, 避免并发重入
+        }
         Logger.init(context.getExternalFilesDir(null)?.resolve("logs"))
         thread(isDaemon = true, name = "DebugServer") {
             try {
+                val ss = ServerSocket()
+                ss.reuseAddress = true
+                ss.bind(java.net.InetSocketAddress(PORT))
+                serverSocket = ss
                 Logger.i("DebugServer", "启动于 http://${getIp()}:$PORT/")
-                serverSocket = ServerSocket(PORT)
-                running = true
                 while (running) {
                     try {
-                        val sock = serverSocket!!.accept()
+                        val sock = ss.accept()
                         thread(isDaemon = true) { handle(sock) }
                     } catch (e: Exception) {
                         if (running) Logger.w("DebugServer", "accept: ${e.message}")
                     }
                 }
             } catch (e: Exception) {
+                synchronized(startLock) { running = false; serverSocket = null }
                 Logger.e("DebugServer", "start: ${e.message}")
             }
         }
     }
 
     fun stop() {
-        running = false
-        runCatching { serverSocket?.close() }
-        serverSocket = null
+        synchronized(startLock) {
+            running = false
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+        }
     }
 
     fun isRunning(): Boolean = running
