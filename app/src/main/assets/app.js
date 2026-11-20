@@ -478,6 +478,11 @@ function setApiMode(mode) {
 // ===== 自定义下拉 =====
 function toggleCustomSelect(btn) {
   const wrap = btn.closest('.cs-select');
+  // 模型选择走全屏抽屉(页内下拉会被软键盘顶出可视区); 其它下拉维持原样
+  if (wrap && wrap.id === 'csModel' && typeof wrap._onMenuOpen === 'function') {
+    wrap._onMenuOpen();
+    return;
+  }
   document.querySelectorAll('.cs-select.open').forEach(el => {
     if (el !== wrap) el.classList.remove('open');
   });
@@ -485,18 +490,25 @@ function toggleCustomSelect(btn) {
 }
 
 function pickCustomSelect(opt, type) {
-  const wrap = opt.closest('.cs-select');
+  // 模型菜单在抽屉里时被移到 body 下, closest('.cs-select') 会返回 null → 用宿主兜底
+  const wrap = opt.closest('.cs-select') || document.getElementById('csModel');
+  if (!wrap) return;
   wrap.querySelectorAll('.cs-option').forEach(o => o.classList.remove('active'));
   opt.classList.add('active');
   const label = wrap.querySelector('.cs-label');
   const value = opt.dataset.value;
-  label.textContent = opt.textContent.trim();
+  // 不能用 textContent: 选项里含能力徽标与 ✓, 会拼成 "2.6-sunburst图生图✓"
+  if (label) {
+    label.textContent = type === 'model' ? modelLabelText(value) : opt.textContent.trim();
+  }
   wrap.classList.remove('open');
+  closeModelSheet();
   if (type === 'model') {
     jsLog('I', 'Model', '选择模型: ' + value + ', activeProfile=' + state.activeProfile);
     state.model = value;
     localStorage.setItem('gpt_model', value);
     saveProfiles();
+    applyModelCapabilities();
     jsLog('I', 'Model', '设置后 state.model=' + state.model);
   } else if (type === 'apiMode') {
     setApiMode(value);
@@ -522,11 +534,8 @@ function syncCustomSelect(id, type, value) {
   if (!wrap) return;
   const label = wrap.querySelector('.cs-label');
   const options = wrap.querySelectorAll('.cs-option');
-  options.forEach(o => {
-    const active = o.dataset.value === value;
-    o.classList.toggle('active', active);
-    if (active && label) label.textContent = o.textContent.trim();
-  });
+  options.forEach(o => o.classList.toggle('active', o.dataset.value === value));
+  if (label && id === 'csModel') label.textContent = modelLabelText(value);
   const trigger = wrap.querySelector('.cs-trigger');
   if (trigger) trigger.dataset.value = value;
 }
@@ -608,30 +617,301 @@ async function fetchModels(baseUrl, apiKey) {
   } catch { return []; }
 }
 
-// 渲染图像模型下拉
+// ===== 模型家族 / 能力 =====
+// 中转站常返回 100+ 个模型(实测 openlux 324 个, 其中图像 53 + 视频 51), 平铺列表无法使用。
+// 按厂商家族分组 + 搜索 + 能力徽标, 让用户能快速定位"要 krea 还是 gpt-image"。
+const MODEL_FAMILIES = [
+  { key: 'gpt-image', label: 'GPT Image', re: /^gpt-image/i, desc: 'OpenAI 官方' },
+  { key: 'mj', label: 'Midjourney', re: /^mj[_-]/, desc: 'MJ 子命令' },
+  { key: 'gemini', label: 'Gemini / Nano Banana', re: /^(gemini|nano-banana)/i, desc: 'Google' },
+  { key: 'seedream', label: 'Seedream (即梦)', re: /seedream/i, desc: '字节' },
+  { key: 'qwen-image', label: 'Qwen Image', re: /^qwen-image/i, desc: '通义' },
+  { key: 'flux', label: 'FLUX', re: /flux/i, desc: 'BFL' },
+  { key: 'krea', label: 'Krea', re: /krea/i, desc: 'Krea' },
+  { key: 'grok', label: 'Grok Imagine', re: /^grok-imagine/i, desc: 'xAI' },
+  { key: 'seedance', label: 'Seedance (即梦)', re: /seedance/i, desc: '字节 视频' },
+  { key: 'kling', label: 'Kling (可灵)', re: /^(kling|aigc-(image|video)-kling)/i, desc: '快手' },
+  { key: 'veo', label: 'Veo', re: /^veo/i, desc: 'Google 视频' },
+  { key: 'sora', label: 'Sora', re: /sora/i, desc: 'OpenAI 视频' },
+  { key: 'wan', label: 'Wan (通义万相)', re: /^wan/i, desc: '通义 视频' },
+  { key: 'vidu', label: 'Vidu', re: /^vidu/i, desc: '生数' },
+  { key: 'hailuo', label: 'Hailuo (海螺)', re: /^(aigc-video-hailuo|hailuo|happyhorse)/i, desc: 'MiniMax' },
+  { key: 'pixverse', label: 'PixVerse', re: /^pixverse/i, desc: '爱诗' },
+  { key: 'muse', label: 'Muse', re: /^muse/i, desc: '' },
+  { key: 'z-image', label: 'Z-Image', re: /^z-image/i, desc: '' },
+];
+
+/** 模型在触发器上显示的文案: 家族名 + 短名, 例 "GPT Image 2" / "Midjourney imagine"。
+ *  绝不能用选项元素的 textContent —— 那里含能力徽标与 ✓。 */
+function modelLabelText(id) {
+  if (!id) return '选择模型';
+  const fam = modelFamily(id);
+  return fam.key === 'other' ? id : fam.label + ' ' + modelShortName(id, fam);
+}
+
+function modelFamily(id) {
+  for (const f of MODEL_FAMILIES) if (f.re.test(id)) return f;
+  return { key: 'other', label: '其他', desc: '' };
+}
+
+/** 能力徽标: 从 supported_endpoint_types / tags 推断用户关心的能力 */
+function modelBadges(id) {
+  const m = state.modelMeta[id] || {};
+  const eps = (m.supported_endpoint_types || []).join('|');
+  const tags = (m.tags || '');
+  const out = [];
+  if (/image.?edit|编辑|inpaint|edit/i.test(eps) || /mj_inpaint|mj_blend|kling-omni/.test(id)) out.push({ t: '图生图', k: 'edit' });
+  if (/异步/.test(tags) || /MJ/.test(eps) || /异步/.test(eps)) out.push({ t: '异步', k: 'async' });
+  if (/i2v|image2video/i.test(id) || /i2v/.test(id)) out.push({ t: '图生视频', k: 'i2v' });
+  if (/t2v/i.test(id)) out.push({ t: '文生视频', k: 't2v' });
+  if (/fast|flash|turbo|lite/i.test(id)) out.push({ t: '快', k: 'fast' });
+  if (/pro|max|ultra/i.test(id)) out.push({ t: '旗舰', k: 'pro' });
+  return out.slice(0, 3);
+}
+
+/** 模型能力画像: 决定参数区显示哪些项。
+ *  不同模型支持面差异很大 —— gpt-image 支持 quality/background/input_fidelity,
+ *  MJ 是异步子命令, veo/seedance 只认固定比例, kling 支持首尾帧/续写。
+ *  根据 supported_endpoint_types + tags + id 推断, 避免把不支持的参数发给上游报错。 */
+function modelCapabilities(id) {
+  const m = state.modelMeta[id] || {};
+  const eps = ((m.supported_endpoint_types || []).join('|') + '|' + id).toLowerCase();
+  const tags = (m.tags || '');
+  const isVideo = state.taskType === 'video' ||
+    /video|i2v|t2v|seedance|veo|sora|kling|wan|vidu|hailuo|pixverse|happyhorse/.test(eps);
+  const cap = {
+    isVideo: isVideo,
+    // 尺寸: 只有 OpenAI 风格 images API 接受任意尺寸; 其余模型多只认比例
+    flexibleSize: /image-generation|dall-e-3|openai-绘图/.test(eps) && !/mj/.test(eps),
+    quality: /gpt-image|image-generation/.test(eps) && !/mj|doubao-seedream/i.test(id),
+    background: /gpt-image/.test(eps),
+    moderation: /gpt-image/.test(eps),
+    inputFidelity: /gpt-image/.test(eps),
+    outputCompression: /gpt-image/.test(eps),
+    user: true,
+    style: /dall/i.test(id),
+    n: !/mj|gemini|veo|seedance|kling|wan|vidu|hailuo/i.test(id),
+    async: /异步/.test(tags) || /mj/.test(eps),
+    supportsEdit: /image.?edit|编辑|inpaint|openai-编辑/.test(eps),
+    supportsI2V: /i2v|image2video|image to video|首尾帧|参考生视频|multi-image/i.test(eps + '|' + tags + '|' + id),
+    supportsT2V: /t2v|text to video|文生视频/.test(eps + '|' + tags + '|' + id),
+    audioGen: /audio|音效/.test(tags + '|' + (m.description || '')),
+  };
+  return cap;
+}
+
+/** 按当前模型能力调整参数区的显隐与可用性(用户不该看到对它无效的开关) */
+function applyModelCapabilities() {
+  const cap = modelCapabilities(state.model);
+  const setHidden = (id, hidden) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const row = el.closest('.param-row');
+    if (row) row.classList.toggle('hidden', !!hidden);
+  };
+  if (cap.isVideo) {
+    // 视频: 只留比例/时长/帧率, 图生视频提示按模型是否支持 i2v/t2v 调整
+    const hint = document.querySelector('#videoParams .param-row:last-child .input-hint');
+    if (hint) {
+      if (cap.supportsI2V) hint.textContent = '上传参考图：第1张为首帧，第2张为尾帧';
+      else if (cap.supportsT2V) hint.textContent = '此模型为纯文生视频，参考图不会生效';
+    }
+  } else {
+    setHidden('qualityGroup', !cap.quality);
+    setHidden('bgGroup', !cap.background);
+    setHidden('modGroup', !cap.moderation);
+    setHidden('fidGroup', !cap.inputFidelity);
+    setHidden('compressionInput', !cap.outputCompression);
+    setHidden('nGroup', !cap.n);
+    setHidden('styleGroup', !cap.style);
+    // 尺寸: 非 OpenAI 风格模型不提供自由宽高输入(多数只认比例)
+    const sizeRow = document.querySelector('#sizeBtns') ? document.querySelector('#sizeBtns').closest('.param-row') : null;
+    if (sizeRow) sizeRow.classList.toggle('is-ratio-only', !cap.flexibleSize);
+  }
+  // 模型能力提示条: 让用户一眼知道这个模型能做什么
+  const chip = document.getElementById('modelCapChip');
+  if (chip) {
+    const bs = modelBadges(state.model);
+    const extra = [];
+    // 徽标已覆盖"图生图/异步"等基础能力, 这里只补徽标没有的信息
+    if (cap.isVideo && !cap.supportsI2V && cap.supportsT2V) extra.push('纯文生视频');
+    if (cap.isVideo && cap.supportsI2V) extra.push('支持首尾帧');
+    if (cap.audioGen) extra.push('带音效');
+    // 去重: 徽标(图生图/异步/旗舰...)与能力项常有重叠, 否则会显示成"异步异步任务"
+    const seen = new Set();
+    const all = bs.map(b => b.t).concat(extra).filter(t => {
+      if (!t || seen.has(t)) return false;
+      seen.add(t);
+      return true;
+    });
+    chip.innerHTML = all.length ? all.map(t => '<span class="cs-badge">' + escapeHtml(t) + '</span>').join('') : '';
+    chip.classList.toggle('hidden', all.length === 0);
+  }
+}
+
+/** 模型友好短名: 去掉家族前缀保留可区分部分 (gpt-image-2.6-sunburst → 2.6-sunburst) */
+function modelShortName(id, fam) {
+  if (fam.key === 'other') return id;
+  const stripped = id.replace(fam.re, '').replace(/^[_-]+/, '');
+  // 剥离后太短(gpt-image-1 → "1" / veo_3_1 → "3_1")会失去辨识度 → 保留完整 id
+  return stripped.length >= 4 ? stripped : id;
+}
+
+/** 渲染模型选择菜单: 搜索框 + 按家族分组 + 能力徽标; 只渲染当前分类(图像/视频) */
 function renderImageModelMenu() {
   const menu = document.getElementById('csModelMenu');
   if (!menu) return;
   const wrap = document.getElementById('csModel');
-  const label = wrap.querySelector('.cs-label');
+  const label = wrap && wrap.querySelector('.cs-label');
   const models = state.taskType === 'video' ? state.videoModels : state.imageModels;
   if (models.length === 0) {
-    menu.innerHTML = '<button class="cs-option" disabled style="color:var(--fg-dim)">暂未加载到模型，请检查 API 配置</button>';
+    menu.innerHTML = '<div class="cs-empty">暂未加载到模型，请检查 API 配置</div>';
+    if (label && !models.length) label.textContent = '选择模型';
     return;
   }
-  menu.innerHTML = '';
-  models.forEach(id => {
-    const active = id === state.model;
-    const btn = document.createElement('button');
-    btn.className = 'cs-option' + (active ? ' active' : '');
-    btn.dataset.value = id;
-    btn.textContent = id;
-    btn.onclick = () => pickCustomSelect(btn, 'model');
-    menu.appendChild(btn);
-  });
+  // 当前模型不在本分类列表里(如从图像切到视频) → 回落到第一个, 避免显示不存在的模型
   if (!models.includes(state.model)) {
-    // 当前选择的模型不在列表时，强制用第一个
-    if (label) label.textContent = models[0];
+    state.model = models[0];
+    if (label) label.textContent = modelLabelText(models[0]);
+  }
+
+  // 分组: 家族 → [ids]
+  const groups = new Map();
+  models.forEach(id => {
+    const fam = modelFamily(id);
+    if (!groups.has(fam.key)) groups.set(fam.key, { fam: fam, ids: [] });
+    groups.get(fam.key).ids.push(id);
+  });
+  // 组的显示顺序跟随 MODEL_FAMILIES 声明顺序, 其他排最后
+  const orderedKeys = MODEL_FAMILIES.map(f => f.key).filter(k => groups.has(k));
+  if (groups.has('other')) orderedKeys.push('other');
+
+  menu.innerHTML = '';
+  // 搜索框(模型多时必需)
+  const searchWrap = document.createElement('div');
+  searchWrap.className = 'cs-search';
+  searchWrap.innerHTML = '<input type="text" class="cs-search-input" placeholder="搜索模型…" autocomplete="off" spellcheck="false">';
+  menu.appendChild(searchWrap);
+  const input = searchWrap.querySelector('input');
+
+  const listEl = document.createElement('div');
+  listEl.className = 'cs-list';
+  menu.appendChild(listEl);
+
+  const renderList = (q) => {
+    listEl.innerHTML = '';
+    const query = (q || '').trim().toLowerCase();
+    let shown = 0;
+    orderedKeys.forEach(key => {
+      const g = groups.get(key);
+      const ids = query
+        ? g.ids.filter(id => id.toLowerCase().includes(query) || (state.modelMeta[id] && (state.modelMeta[id].description || '').toLowerCase().includes(query)))
+        : g.ids;
+      if (!ids.length) return;
+      shown += ids.length;
+      const head = document.createElement('div');
+      head.className = 'cs-group-head';
+      head.innerHTML = '<span>' + escapeHtml(g.fam.label) + '</span>' +
+        (g.fam.desc ? '<span class="cs-group-desc">' + escapeHtml(g.fam.desc) + '</span>' : '') +
+        '<span class="cs-group-count">' + ids.length + '</span>';
+      listEl.appendChild(head);
+      ids.forEach(id => {
+        const active = id === state.model;
+        const btn = document.createElement('button');
+        btn.className = 'cs-option' + (active ? ' active' : '');
+        btn.dataset.value = id;
+        const badges = modelBadges(id).map(b => '<span class="cs-badge cs-badge-' + b.k + '">' + b.t + '</span>').join('');
+        btn.innerHTML = '<span class="cs-opt-name">' + escapeHtml(modelShortName(id, g.fam)) + '</span>' + badges +
+          '<span class="cs-opt-check">' + (active ? '✓' : '') + '</span>';
+        btn.title = id + (state.modelMeta[id] && state.modelMeta[id].description ? '\n' + state.modelMeta[id].description : '');
+        btn.onclick = () => pickCustomSelect(btn, 'model');
+        listEl.appendChild(btn);
+      });
+    });
+    if (!shown) {
+      // 提示用户可能搜的是另一类模型(例如在图像分类里搜视频模型), 给一键切换入口
+      const other = state.taskType === 'video' ? state.imageModels : state.videoModels;
+      const otherName = state.taskType === 'video' ? '图像' : '视频';
+      const inOther = query && other.some(id => id.toLowerCase().includes(query));
+      listEl.innerHTML = '<div class="cs-empty">没有匹配「' + escapeHtml(q) + '」的模型' +
+        (inOther ? '<div class="cs-empty-alt"><button class="btn-sm btn-accent" type="button" id="csAltSwitch">在' + otherName + '模型中找到，去切换</button></div>' : '') +
+        '</div>';
+      const alt = listEl.querySelector('#csAltSwitch');
+      if (alt) alt.onclick = () => {
+        closeModelSheet();
+        setTaskType(state.taskType === 'video' ? 'image' : 'video');
+        // setTaskType 会重建菜单闭包, 这里重新走一遍完整的菜单渲染与抽屉打开
+        setTimeout(() => { renderImageModelMenu(); const w = document.getElementById('csModel'); if (w && w._onMenuOpen) w._onMenuOpen(); }, 120);
+      };
+    }
+  };
+  renderList('');
+  input.addEventListener('input', () => renderList(input.value));
+
+  // 键盘弹出/收起会改变可视高度: 重新贴合菜单, 避免被遮住一半
+  if (window.visualViewport && !window.__csMenuVvBound) {
+    window.__csMenuVvBound = true;
+    const fit = () => {
+      const open = document.querySelector('.cs-select.open');
+      if (!open) return;
+      const m = open.querySelector('.cs-menu');
+      if (!m) return;
+      const r = open.getBoundingClientRect();
+      const vv = window.visualViewport.height;
+      m.style.maxHeight = Math.min(Math.max(180, vv - r.bottom - 16), 460) + 'px';
+    };
+    window.visualViewport.addEventListener('resize', fit);
+    window.visualViewport.addEventListener('scroll', fit);
+  }
+
+  applyModelCapabilities();
+  // 打开为全屏抽屉: 页内 absolute 下拉在键盘弹出时会被整块顶出可视区(实测完全不可用),
+  // 且上百个模型需要更大的展示空间。
+  wrap._onMenuOpen = () => openModelSheet(menu, input, renderList, listEl);
+}
+
+/** 把模型菜单以底部全屏抽屉呈现: 键盘弹出、上百模型、滚动都天然可用。
+ *  抽屉关闭时把菜单节点放回原来的 cs-select 内(节点复用, 不重建)。 */
+let _modelSheet = null;
+function openModelSheet(menu, input, renderList, listEl) {
+  if (!_modelSheet) {
+    const sheet = document.createElement('div');
+    sheet.className = 'model-sheet-mask';
+    sheet.innerHTML = '<div class="model-sheet" role="dialog" aria-modal="true">' +
+      '<div class="model-sheet-head">' +
+        '<span class="model-sheet-title">选择模型</span>' +
+        '<button class="model-sheet-close" aria-label="关闭">✕</button>' +
+      '</div>' +
+      '<div class="model-sheet-body" id="modelSheetBody"></div>' +
+    '</div>';
+    document.body.appendChild(sheet);
+    _modelSheet = sheet;
+    // 点遮罩关闭; 点卡片内部不关
+    sheet.addEventListener('click', e => { if (e.target === sheet) closeModelSheet(); });
+    sheet.querySelector('.model-sheet-close').addEventListener('click', closeModelSheet);
+  }
+  const body = _modelSheet.querySelector('#modelSheetBody');
+  body.innerHTML = '';
+  body.appendChild(menu);            // 菜单节点移入抽屉
+  _modelSheet.classList.add('open');
+  document.body.classList.add('model-sheet-open');
+  input.value = '';
+  renderList('');
+  setTimeout(() => {
+    try { input.focus(); } catch (e) {}
+    const act = listEl.querySelector('.cs-option.active');
+    if (act) act.scrollIntoView({ block: 'center' });
+  }, 60);
+}
+function closeModelSheet() {
+  if (!_modelSheet) return;
+  _modelSheet.classList.remove('open');
+  document.body.classList.remove('model-sheet-open');
+  // 菜单节点放回原下拉容器(下次仍复用)
+  const menu = _modelSheet.querySelector('.cs-menu');
+  if (menu) {
+    const host = document.getElementById('csModel');
+    if (host) host.appendChild(menu);
   }
 }
 
@@ -2356,6 +2636,7 @@ function setTaskType(type) {
       : '（可选，图生图，支持多图）';
   // 批处理只对图片有效: 视频模式下整块隐藏(避免用户开了批处理却只得到一个视频)
   // 批处理 UI 由 BatchMode 动态插在参考图区之后(#batchModeSection)
+  applyModelCapabilities();
   const batchBox = document.getElementById('batchModeSection');
   if (batchBox) {
     batchBox.classList.toggle('hidden', state.taskType === 'video');

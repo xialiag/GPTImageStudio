@@ -278,13 +278,45 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 .cs-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cs-menu { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 50;
   background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
-  box-shadow: var(--shadow); overflow: hidden; display: none; animation: csIn var(--dur) var(--ease); }
+  box-shadow: var(--shadow); overflow: hidden; display: none; animation: csIn var(--dur) var(--ease);
+  max-height: min(60vh, 460px); flex-direction: column; }
 @keyframes csIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-.cs-select.open .cs-menu { display: block; }
-.cs-option { display: block; width: 100%; text-align: left; padding: 10px 12px; font-size: var(--fs-sm);
-  color: var(--fg-dim); background: none; border: none; cursor: pointer; transition: all var(--dur) var(--ease); }
-.cs-option:hover { background: var(--bg-hover); color: var(--fg); }
-.cs-option.active { color: var(--accent); background: var(--bg-active); font-weight: 600; }
+.cs-select.open .cs-menu { display: flex; }
+/* 搜索框: 中转站动辄上百个模型, 平铺无法定位 */
+.cs-search { padding: 8px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+.cs-search-input { width: 100%; background: var(--bg-input); border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm); padding: 8px 10px; font-size: var(--fs-sm); color: var(--fg); outline: none; }
+.cs-search-input:focus { border-color: var(--accent); }
+.cs-search-input::placeholder { color: var(--fg-muted); }
+.cs-list { overflow-y: auto; flex: 1 1 auto; padding-bottom: 4px; }
+/* 家族分组头 */
+.cs-group-head { display: flex; align-items: center; gap: 6px; padding: 8px 12px 4px;
+  font-size: 10px; font-weight: 700; color: var(--fg-dim); letter-spacing: .06em; text-transform: uppercase;
+  position: sticky; top: 0; background: var(--bg-surface); z-index: 1; }
+.cs-group-desc { font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--fg-muted); font-size: 10px; }
+.cs-group-count { margin-left: auto; color: var(--fg-muted); font-weight: 600; }
+.cs-option { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left;
+  padding: 9px 12px; font-size: var(--fs-sm); color: var(--fg); background: none; border: none;
+  cursor: pointer; transition: background-color var(--dur) var(--ease); }
+.cs-option:hover { background: var(--bg-hover); }
+.cs-option.active { color: var(--accent); background: var(--bg-active); }
+.cs-option:active { opacity: .7; }
+.cs-opt-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cs-opt-check { flex: 0 0 auto; color: var(--accent); font-weight: 700; width: 12px; }
+/* 当前模型能力 chip 行 */
+.model-cap-chip { display: flex; flex-wrap: wrap; gap: 5px; margin: -4px 0 8px; }
+.model-cap-chip .cs-badge { font-size: 10px; padding: 2px 7px; }
+
+/* 能力徽标 */
+.cs-badge { flex: 0 0 auto; font-size: 9px; font-weight: 600; padding: 1px 5px;
+  border-radius: var(--radius-pill); background: var(--bg-input); color: var(--fg-dim); }
+.cs-badge-edit { color: #8FD4FF; }
+.cs-badge-async { color: var(--warn); }
+.cs-badge-i2v { color: #9BE8C0; }
+.cs-badge-t2v { color: #9BE8C0; }
+.cs-badge-fast { color: var(--success); }
+.cs-badge-pro { color: var(--accent); }
+.cs-empty { padding: 18px 12px; text-align: center; font-size: var(--fs-sm); color: var(--fg-muted); }
 
 /* 尺寸按钮组 */
 .size-btns { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -792,3 +824,33 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* 非 OpenAI 风格模型只认比例: 隐藏自定义宽高输入, 保留比例按钮 */
+.param-row.is-ratio-only .size-input-row,
+.param-row.is-ratio-only #customSizes,
+.param-row.is-ratio-only .size-btn-add { display: none; }
+
+/* ===== 模型选择抽屉 (全屏底部弹层) =====
+   页内绝对定位下拉在软键盘弹出时会被整块顶出可视区(实测完全不可用);
+   中转站常有上百个模型, 需要更大的展示与滚动空间。 */
+.model-sheet-mask { position: fixed; inset: 0; z-index: 600; background: rgba(0,0,0,.6);
+  display: none; align-items: flex-end; justify-content: center; }
+.model-sheet-mask.open { display: flex; animation: fadeIn var(--dur) var(--ease); }
+.model-sheet { width: 100%; max-width: 640px; height: 78vh; max-height: 78vh;
+  display: flex; flex-direction: column; background: var(--bg-surface);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0; box-shadow: 0 -8px 32px rgba(0,0,0,.5);
+  padding-bottom: var(--safe-bottom); animation: sheetUp .22s var(--ease); }
+@keyframes sheetUp { from { transform: translateY(24px); opacity: .6; } to { transform: none; opacity: 1; } }
+.model-sheet-head { display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 14px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+.model-sheet-title { font-size: var(--fs-md); font-weight: 600; color: var(--fg-bright); }
+.model-sheet-close { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center;
+  justify-content: center; color: var(--fg-dim); font-size: 16px; background: var(--bg-input); }
+.model-sheet-close:active { opacity: .6; }
+.model-sheet-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* 抽屉内的菜单铺满整个 body */
+.model-sheet-body .cs-menu { position: static; display: flex; flex: 1 1 auto; min-height: 0;
+  max-height: none !important; border: none; border-radius: 0; box-shadow: none; background: transparent;
+  animation: none; }
+
+.cs-empty-alt { margin-top: 12px; }
