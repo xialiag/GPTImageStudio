@@ -776,10 +776,26 @@ function closeVisionModelMenu() {
   if (menu) menu.classList.remove('open');
 }
 
+/** 重置与"当前会话"绑定的图像状态。
+ *  切换/新建 API 配置时必须清空: 否则上家配置挂载的参考图会被带进新 baseUrl 的请求
+ *  (跨配置数据串号, 且用户以为已经切干净)。 */
+function resetSessionImages() {
+  state.references = [];
+  state.refImageB64 = null;
+  state.refImageName = null;
+  state.maskB64 = null;
+  state.refineSelected = [];
+  state.lastGeneratePrompt = '';
+  state.lastEditRefSavedPath = null;
+  state.previewItem = null;
+  if (typeof renderRefList === 'function') renderRefList();
+}
+
 function switchProfile(idx) {
   state.activeProfile = idx;
   saveProfiles();
   loadSettings();
+  resetSessionImages();
   renderProfileList();
   updateApiStatus();
   showToast('已切换: ' + state.profiles[idx].name);
@@ -793,6 +809,7 @@ function addProfile() {
     state.activeProfile = state.profiles.length - 1;
     saveProfiles();
     loadSettings();
+    resetSessionImages();
     renderProfileList();
     showToast('配置已添加');
   });
@@ -935,6 +952,7 @@ function loadSettings() {
   renderAiPreset();
   renderWsBar();
   // 调式服务器开关状态 + 访问地址
+  restoreVideoParams();
   var dbg = document.getElementById('debugServerToggle');
   if (dbg && hasNativeBridge() && NativeBridge.isDebugServerRunning) {
     dbg.checked = !!NativeBridge.isDebugServerRunning();
@@ -992,6 +1010,7 @@ function updateApiStatus() {
   const dot = document.querySelector('.api-dot');
   const text = document.querySelector('.api-text');
   const btn = document.querySelector('.btn-generate');
+  if (!dot || !text) return;
   if (state.apiKey) {
     dot.classList.add('ok');
     text.textContent = `已配置 · ${state.baseUrl.replace(/^https?:\/\//, '').split('/')[0]}`;
@@ -1006,17 +1025,13 @@ function updateApiStatus() {
 // ===== API Key 可见性 =====
 function toggleKeyVisibility() {
   const input = document.getElementById('apiKeyInput');
+  if (!input) return;
   const eye = document.querySelector('.icon-eye');
   const eyeOff = document.querySelector('.icon-eye-off');
-  if (input.type === 'password') {
-    input.type = 'text';
-    eye.classList.add('hidden');
-    eyeOff.classList.remove('hidden');
-  } else {
-    input.type = 'password';
-    eye.classList.remove('hidden');
-    eyeOff.classList.add('hidden');
-  }
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  if (eye) eye.classList.toggle('hidden', show);
+  if (eyeOff) eyeOff.classList.toggle('hidden', !show);
 }
 
 // ===== 连接测试 =====
@@ -1636,11 +1651,12 @@ function renderRefList() {
   state.references.forEach((r, i) => {
     const div = document.createElement('div');
     div.className = 'ref-item';
-    div.innerHTML = '<img src="data:image/png;base64,' + r.b64 + '" alt="参考图">'
-      + '<button class="ref-remove" onclick="removeRefImage(' + i + ')">✕</button>';
+    // mime 来自用户上传的真实类型, 一律当 png 会让 JPEG/WebP 参考图预览裂图
+    div.innerHTML = '<img src="data:' + (r.mime || 'image/png') + ';base64,' + r.b64 + '" alt="参考图">'
+      + '<button class="ref-remove" onclick="removeRefImage(' + i + ')" aria-label="移除参考图">✕</button>';
     list.appendChild(div);
   });
-  area.style.borderStyle = state.references.length ? 'solid' : 'dashed';
+  if (area) area.style.borderStyle = state.references.length ? 'solid' : 'dashed';
 }
 
 // 剪切板粘贴图片作参考图 (Ctrl+V / 长按粘贴)
@@ -2318,11 +2334,28 @@ function setTaskType(type) {
 
 // 视频参数 setter (index.html pill/按钮)
 function setVideoParam(key, val) {
-  state.video[key] = val;
+  // duration/fps 必须是数字, 否则会以字符串形式进历史与请求体
+  state.video[key] = (key === 'duration' || key === 'fps') ? (parseInt(val, 10) || val) : val;
+  localStorage.setItem('gpt_video_' + key, String(val));
   const el = document.getElementById('video' + cap(key) + 'Val');
   if (el) el.textContent = val;
   document.querySelectorAll('#videoParamsGroup_' + key + ' .pill').forEach(function(p) {
-    p.classList.toggle('active', p.dataset.val === val);
+    p.classList.toggle('active', p.dataset.val === String(val));
+  });
+}
+
+// 从 localStorage 恢复视频参数并同步到 pill 选中态(此前视频参数刷新后全部回默认)
+function restoreVideoParams() {
+  ['duration', 'ratio', 'fps'].forEach(function (k) {
+    const raw = localStorage.getItem('gpt_video_' + k);
+    if (raw === null) return;
+    state.video[k] = (k === 'duration' || k === 'fps') ? (parseInt(raw, 10) || state.video[k]) : raw;
+    const group = document.getElementById('videoParamsGroup_' + k);
+    if (group) {
+      group.querySelectorAll('.pill').forEach(function (p) {
+        p.classList.toggle('active', p.dataset.val === String(raw));
+      });
+    }
   });
 }
 
@@ -2582,13 +2615,6 @@ function parseResponsesImageResponseRaw(resp, prompt) {
     }
   }
   if (images.length === 0) throw new Error('未获取到生成的图片');
-  return images;
-}
-
-// 解析 Images API 响应
-async function parseImagesResponse(resp, prompt, isEdit) {
-  const images = parseImagesResponseRaw(resp, prompt);
-  await saveImagesHistory(images, prompt, isEdit);
   return images;
 }
 

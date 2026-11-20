@@ -191,7 +191,7 @@
       cell.dataset.id = f.id;
       let resultHtml;
       if (res && res.length) {
-        const src = res[0].b64 ? 'data:image/png;base64,' + res[0].b64 : res[0].url;
+        const src = res[0].b64 ? 'data:' + resultMime() + ';base64,' + res[0].b64 : res[0].url;
         resultHtml = [
 '          <div class="bm-result">',
 '            <img src="' + src + '" alt="结果">',
@@ -260,7 +260,7 @@
       if (!res || !res.length) return;
       // n>1 时一张原图会出多张结果, 全部保存, 否则只存第一张
       res.forEach(function (r) {
-        const src = r.b64 ? 'data:image/png;base64,' + r.b64 : r.url;
+        const src = r.b64 ? 'data:' + resultMime() + ';base64,' + r.b64 : r.url;
         if (src) { saveOne(src); n++; }
       });
     });
@@ -365,6 +365,14 @@
   }
 
   // ===== 工具 =====
+  /** 结果图 mime: 跟随用户选择的输出格式(JPEG/WebP 时硬编码 png 会显示裂图) */
+  function resultMime() {
+    if (typeof state === 'undefined' || !state.format) return 'image/png';
+    if (state.format === 'jpeg') return 'image/jpeg';
+    if (state.format === 'webp') return 'image/webp';
+    return 'image/png';
+  }
+
   function vibrate() {
     if (navigator.vibrate) navigator.vibrate(30);
   }

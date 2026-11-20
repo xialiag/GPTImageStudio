@@ -299,10 +299,15 @@ class ImageBridge(
 
     // 下载图片二进制 (保存到目录用)
     private fun downloadBytes(url: String): ByteArray {
-        val client = getOkHttpClient()
+        val client = getOkHttpClient().newBuilder()
+            .readTimeout(3, TimeUnit.MINUTES)   // 大图/视频下载需要独立的长读超时
+            .build()
         val request = Request.Builder().url(url).build()
-        val response = client.newCall(request).execute()
-        return response.body?.bytes() ?: throw Exception("Empty response")
+        // use{} 确保 Response 关闭, 否则连接池泄漏(多次保存后 OkHttp 连接耗尽)
+        return client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}")
+            resp.body?.bytes() ?: throw Exception("Empty response")
+        }
     }
 
     @JavascriptInterface
