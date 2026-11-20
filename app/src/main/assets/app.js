@@ -1845,8 +1845,18 @@ function renderPresets() {
 // ===== 输出目录 (对齐 BBDownAndroid, 经 NativeBridge 存 prefs save_dir) =====
 function setOutputDir(val) {
   state.outputDir = val || '';
+  // 同步到输入框: 快捷按钮点完后输入框要保持一致, 否则用户看到的是旧路径
+  const el = document.getElementById('outputDirInput');
+  if (el) el.value = state.outputDir;
   if (hasNativeBridge() && NativeBridge.setSaveDir) {
     NativeBridge.setSaveDir(state.outputDir);
+  }
+  // 选了公共目录但没拿到「所有文件访问权限」→ 实际会静默回退到私有目录, 必须提示
+  const isPublic = /^(Pictures|DCIM|Download|Movies|Documents|Music)\//.test(state.outputDir);
+  if (isPublic && !hasAllFilesAccess()) {
+    showToast('已选公共目录「' + state.outputDir + '」，但未授予「所有文件访问权限」，实际仍存应用私有目录', 'warn');
+  } else {
+    showToast(state.outputDir ? '输出目录: ' + state.outputDir : '已恢复为应用私有目录');
   }
 }
 

@@ -483,8 +483,15 @@
           </div>
           <div class="setting-card">
             <label class="label">输出目录</label>
-            <input type="text" id="outputDirInput" class="input" placeholder="应用私有目录">
-            <span class="input-hint">默认保存到应用私有目录（免权限，Android 11+ 可直接写入）；如需保存到公共目录(如 Pictures/)，需授予「所有文件访问权限」</span>
+            <input type="text" id="outputDirInput" class="input" placeholder="应用私有目录" autocomplete="off" spellcheck="false">
+            <!-- 常用目录一键填入: 手打路径容易写错前缀, 写错会静默落到私有目录(相册里看不到) -->
+            <div class="pill-group" style="margin-top:8px">
+              <button class="pill" onclick="setOutputDir('Pictures/GPTImageStudio')">Pictures</button>
+              <button class="pill" onclick="setOutputDir('DCIM/GPTImageStudio')">DCIM</button>
+              <button class="pill" onclick="setOutputDir('Download/GPTImageStudio')">Download</button>
+              <button class="pill" onclick="setOutputDir('')">私有目录</button>
+            </div>
+            <span class="input-hint">默认保存到应用私有目录（免权限，Android 11+ 可直接写入）；如需保存到公共目录(如 Pictures/)，需授予「所有文件访问权限」。未以 Pictures/DCIM/Download/Movies/Documents 开头的路径会落到应用私有目录，系统相册看不到</span>
           </div>
           <div class="setting-card">
             <label class="label">文件访问权限</label>
