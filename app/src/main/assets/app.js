@@ -4233,6 +4233,10 @@ function workspaceSnapshot() {
     seed: state.seed,
     negativePrompt: state.negativePrompt,
     style: state.style,
+    // 模型/任务类型是工作区的核心语义(一个工作区做图、另一个做视频), 必须随快照走
+    model: state.model,
+    taskType: state.taskType,
+    // 蒙版不进快照(它是画板编辑的临时产物), 但应用时要显式清掉, 否则会污染新工作区
     references: state.references.slice(),
   };
 }
@@ -4252,6 +4256,18 @@ function workspaceApply(snap) {
   state.references = (snap.references || []).slice();
   state.refImageB64 = state.references.length ? state.references[0].b64 : null;
   state.refImageName = state.references.length ? state.references[0].name : null;
+  // 画板蒙版属于上一个工作区的一次性编辑状态, 切换工作区必须清掉(否则新图被局部编辑)
+  state.maskB64 = null;
+  state.refineSelected = [];
+  state.lastGeneratePrompt = '';
+  state.lastEditRefSavedPath = null;
+  // 任务类型/模型随工作区切换(切类型会触发模型合法回落, 之后写回快照的模型)
+  if (snap.taskType && snap.taskType !== state.taskType) setTaskType(snap.taskType, false);
+  if (snap.model) state.model = snap.model;
+  const usable = state.taskType === 'video' ? state.videoModels : state.imageModels;
+  if (usable.length && !usable.includes(state.model)) state.model = usable[0];
+  syncCustomSelect('csModel', 'model', state.model);
+  applyModelCapabilities();
   renderRefList();
   syncParamControls();
 }
