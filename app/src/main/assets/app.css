@@ -36,6 +36,12 @@
   --dur: 0.2s;
   --ease: cubic-bezier(.4,0,.2,1);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* 能力徽标配色(深色主题) */
+  --badge-edit: #8FD4FF;
+  --badge-async: #FBBF24;
+  --badge-video: #9BE8C0;
+  --badge-fast: #6EE7A0;
+  --badge-pro: #A78BFA;
   /* 安全区: 由原生 MainActivity 注入 --inset-top/--inset-bottom(px),
      env() 在 WebView 里常返回 0 且与原生 padding 会双重计算, 故只认注入值 */
   --safe-top: var(--inset-top, env(safe-area-inset-top, 0px));
@@ -58,6 +64,11 @@
   --accent-hover: #6D28D9;
   --border: #DDD8F0;
   --border-light: #EAE6F7;
+  --badge-edit: #1D6FA5;
+  --badge-async: #9A6A00;
+  --badge-video: #12734A;
+  --badge-fast: #0E7A3F;
+  --badge-pro: #6D28D9;
 }
 
 /* ===== 2. 基础 ===== */
@@ -310,12 +321,12 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 /* 能力徽标 */
 .cs-badge { flex: 0 0 auto; font-size: 9px; font-weight: 600; padding: 1px 5px;
   border-radius: var(--radius-pill); background: var(--bg-input); color: var(--fg-dim); }
-.cs-badge-edit { color: #8FD4FF; }
-.cs-badge-async { color: var(--warn); }
-.cs-badge-i2v { color: #9BE8C0; }
-.cs-badge-t2v { color: #9BE8C0; }
-.cs-badge-fast { color: var(--success); }
-.cs-badge-pro { color: var(--accent); }
+.cs-badge-edit { color: var(--badge-edit); }
+.cs-badge-async { color: var(--badge-async); }
+.cs-badge-i2v { color: var(--badge-video); }
+.cs-badge-t2v { color: var(--badge-video); }
+.cs-badge-fast { color: var(--badge-fast); }
+.cs-badge-pro { color: var(--badge-pro); }
 .cs-empty { padding: 18px 12px; text-align: center; font-size: var(--fs-sm); color: var(--fg-muted); }
 
 /* 尺寸按钮组 */
