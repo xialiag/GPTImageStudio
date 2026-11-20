@@ -2867,13 +2867,11 @@ function openEditor(btnOrSrc, prompt) {
 // 画板编辑结果 → 覆盖参考图 + 覆盖提示词, 回生成页
 function applyEditedImageToGenerate(rawB64, maskB64, prompt) {
   const raw = rawB64.split(',')[1] || rawB64;
-  state.refImageB64 = raw;
-  state.refImageName = 'edited.png';
   // 蒙版(若有)存起来, 生成时传给模型做局部编辑
   state.maskB64 = maskB64 ? (maskB64.split(',')[1] || maskB64) : null;
-  // 覆盖参考图: 清空后只保留编辑后的图
+  // 覆盖参考图: 清空后只保留编辑后的图(画布导出恒为 PNG)
   state.references = [];
-  addRefImage(raw, 'edited.png');
+  addRefImage(raw, 'edited.png', 'image/png');
   // 覆盖提示词
   if (typeof prompt === 'string' && prompt) {
     const promptInput = document.getElementById('promptInput');

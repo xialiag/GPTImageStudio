@@ -165,6 +165,13 @@
     if (refSection) refSection.style.display = BM.active ? 'none' : '';
     $id('bmBody').classList.toggle('hidden', !BM.active);
     if (!BM.active) {
+      // 关闭批处理时若正在生成: 必须真正中断, 否则 run() 的循环仍在等 generateImageEdit,
+      // 且 state.generating 保持 true → 主流程的生成按钮永久锁死
+      if (BM.running) {
+        if (typeof state !== 'undefined') state.generating = false;
+        if (typeof cancelAllRequests === 'function') cancelAllRequests('批处理已关闭');
+        showToast('批处理已停止');
+      }
       BM.files = [];
       BM.results = {};
       BM.running = false;
@@ -327,6 +334,7 @@
     if (BM.running) return { total: BM.files.length, ok: 0, failed: 0, cancelled: true };
     BM.index = 0;
     BM.results = {};
+    BM.running = true; // 供 onToggle 判断"是否正在跑", 关闭时要真中断
     renderGrid();
     renderProgress(0, BM.files.length);
     const total = BM.files.length;
@@ -357,6 +365,7 @@
         renderProgress(Math.min(BM.index, total), total);
       }
     } finally {
+      BM.running = false;
       hideProgress();
     }
     const ok = BM.index - failed;
