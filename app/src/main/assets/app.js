@@ -313,6 +313,36 @@ function cancelAllRequests(reason) {
   _activeRequests.clear();
 }
 
+/** 安全解析响应体: 中转/网关返回非 JSON(HTML 错误页/纯文本)时给出可读错误, 而不是 "Unexpected token '<'" */
+function parseRespJSON(resp, label) {
+  try {
+    return JSON.parse(resp.body);
+  } catch (e) {
+    const snippet = String(resp && resp.body || '').slice(0, 160).replace(/\s+/g, ' ').trim();
+    throw new Error((label ? label + ': ' : '') + '返回的不是 JSON (HTTP ' + (resp && resp.status) + ')' +
+      (snippet ? ' — ' + snippet : ''));
+  }
+}
+
+/** 从各家错误体里挖出可读的错误信息(OpenAI / 中转 / 纯文本) */
+function errorMessageOf(data, resp) {
+  if (data && typeof data === 'object') {
+    const e = data.error;
+    if (typeof e === 'string') return e;
+    if (e && typeof e === 'object') {
+      if (e.message) return e.message;
+      if (e.msg) return e.msg;
+      if (e.code) return '错误码 ' + e.code;
+    }
+    if (data.message) return typeof data.message === 'string' ? data.message : JSON.stringify(data.message);
+    if (data.msg) return String(data.msg);
+    if (data.detail) return typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+  }
+  const status = resp && resp.status ? 'HTTP ' + resp.status : '请求失败';
+  const snippet = String(resp && resp.body || '').slice(0, 120).replace(/\s+/g, ' ').trim();
+  return snippet ? status + ' — ' + snippet : status;
+}
+
 async function apiRequest(url, method, headers, body) {
   console.log('[API] ' + method + ' ' + url);
   if (hasNativeBridge()) {
@@ -595,7 +625,7 @@ async function fetchModels(baseUrl, apiKey) {
     const resp = await apiRequest(apiUrl(baseUrl, '/models'), 'GET', {
       'Authorization': 'Bearer ' + apiKey,
     });
-    const data = JSON.parse(resp.body);
+    const data = parseRespJSON(resp);
     if (resp.status === 200 && Array.isArray(data.data)) {
       const metas = data.data.map(m => ({
         id: m.id, model_type: m.model_type || '',
@@ -1351,13 +1381,13 @@ async function testConnection() {
     const resp = await apiRequest(apiUrl(state.baseUrl, '/models'), 'GET', {
       'Authorization': `Bearer ${state.apiKey}`,
     });
-    const data = JSON.parse(resp.body);
+    const data = parseRespJSON(resp);
     if (resp.status === 200 && data.data) {
       result.textContent = '连接成功 · ' + data.data.length + ' 个模型可用';
       result.className = 'test-result ok';
       loadImageModels();
     } else {
-      result.textContent = '失败: ' + (data.error?.message || '返回异常');
+      result.textContent = '失败: ' + errorMessageOf(data, resp);
       result.className = 'test-result fail';
     }
   } catch (e) {
@@ -1590,14 +1620,14 @@ async function optimizePrompt() {
       ],
       max_tokens: 500,
     });
-    const data = JSON.parse(resp.body);
+    const data = parseRespJSON(resp);
     if (resp.status === 200 && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) {
       const optimized = data.choices[0].message.content.trim();
       el.value = optimized;
       document.getElementById('charCount').textContent = optimized.length;
       showToast('提示词已优化');
     } else {
-      showToast('优化失败: ' + (data.error?.message || '未知错误'), 'error');
+      showToast('优化失败: ' + errorMessageOf(data, resp), 'error');
     }
   } catch (e) {
     showToast('优化失败: ' + e.message, 'error');
@@ -1910,7 +1940,7 @@ function handleFileSelect(e) {
     const reader = new FileReader();
     reader.onload = (ev) => {
       const b64 = ev.target.result.split(',')[1];
-      addRefImage(b64, f.name, f.type);
+      addRefImage(b64, f.name, f.type).catch(function(e){ jsLog('W','Ref','参考图落盘失败: '+e.message); });
     };
     reader.readAsDataURL(f);
   });
@@ -1918,17 +1948,18 @@ function handleFileSelect(e) {
 }
 
 // 添加一张参考图 (b64 不带前缀)
-function addRefImage(b64, name, mime) {
+async function addRefImage(b64, name, mime) {
   if (!b64) return;
   state.references.push({ b64, name: name || ('ref_' + state.references.length + '.png'), mime: mime || 'image/png' });
   state.refImageB64 = state.references[0].b64;
   state.refImageName = state.references[0].name;
   renderRefList();
   // 落盘参考图到私有目录 + 记录到参考图历史(供历史页管理/对比原图用)
-  if (hasNativeBridge() && NativeBridge.saveToPrivateDir) {
+  // 走异步桥: 同步版在 JS 主线程做 base64 解码 + 写盘, 3MB 图会卡 200-500ms
+  if (hasNativeBridge() && NativeBridge.saveToPrivateDirAsync) {
     try {
       const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.png';
-      const saved = NativeBridge.saveToPrivateDir(b64, refName);
+      const saved = await bridgeInvoke('saveToPrivateDirAsync', b64, refName).catch(() => '');
       if (saved) {
         let rh = [];
         try { rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]'); } catch (e) {}
@@ -1997,7 +2028,7 @@ function pasteRefFromClipboard(e) {
       const reader = new FileReader();
       reader.onload = (ev) => {
         const b64 = ev.target.result.split(',')[1];
-        addRefImage(b64, 'pasted.png', blob.type);
+        addRefImage(b64, 'pasted.png', blob.type).catch(function(e){ jsLog('W','Ref','参考图落盘失败: '+e.message); });
         showToast('已粘贴剪贴板图片作参考图');
       };
       reader.readAsDataURL(blob);
@@ -2053,10 +2084,10 @@ async function reversePromptFromImage(img) {
       max_tokens: 1200,
     });
     jsLog('I', 'Vision', '反推响应 status=' + resp.status);
-    const data = JSON.parse(resp.body);
+    const data = parseRespJSON(resp);
     if (resp.status !== 200) {
       jsLog('E', 'Vision', '反推HTTP错误 ' + resp.status + ': ' + String(resp.body).slice(0, 600));
-      throw new Error(data.error?.message || ('HTTP ' + resp.status));
+      throw new Error(errorMessageOf(data, resp));
     }
     // 兼容 content 为字符串或数组(OpenAI/DeepSeek 风格)
     let content = '';
@@ -2141,8 +2172,8 @@ async function fillFeaturesFromRef() {
       thinking: { type: 'disabled' },
       max_tokens: 1200,
     });
-    const data = JSON.parse(resp.body);
-    if (resp.status !== 200) { jsLog('E', 'Vision', '填充失败 ' + resp.status + ': ' + String(resp.body).slice(0, 500)); throw new Error(data.error?.message || ('HTTP ' + resp.status)); }
+    const data = parseRespJSON(resp);
+    if (resp.status !== 200) { jsLog('E', 'Vision', '填充失败 ' + resp.status + ': ' + String(resp.body).slice(0, 500)); throw new Error(errorMessageOf(data, resp)); }
     let content = '';
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (msg) {
@@ -2219,10 +2250,10 @@ async function reversePoseFromImage(img) {
       max_tokens: 800,
     });
     jsLog('I', 'Vision', '姿态反推响应 status=' + resp.status);
-    const data = JSON.parse(resp.body);
+    const data = parseRespJSON(resp);
     if (resp.status !== 200) {
       jsLog('E', 'Vision', '姿态反推HTTP错误 ' + resp.status + ': ' + String(resp.body).slice(0, 600));
-      throw new Error(data.error?.message || ('HTTP ' + resp.status));
+      throw new Error(errorMessageOf(data, resp));
     }
     let content = '';
     const msg = data.choices && data.choices[0] && data.choices[0].message;
@@ -2273,15 +2304,16 @@ async function refinePromptWithImage(btn) {
   if (state.references.length && state.references[0] && state.references[0].b64) {
     const r = state.references[0];
     refUrl = 'data:' + (r.mime || 'image/png') + ';base64,' + r.b64;
-  } else if (state.previewItem && state.previewItem.refSavedPath && hasNativeBridge() && NativeBridge.readSavedFile) {
-    try { refUrl = NativeBridge.readSavedFile(state.previewItem.refSavedPath); } catch (e) {}
+  } else if (state.previewItem && state.previewItem.refSavedPath && hasNativeBridge()) {
+    // 异步 + 缓存: 同步读 3MB 文件会卡住 JS 线程 200ms~2s
+    refUrl = (await cachedReadFile(state.previewItem.refSavedPath)) || null;
   }
   // 兜底: 用最近上传的参考图(参考图历史)
   if (!refUrl) {
     try {
       const rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]');
-      if (rh.length && rh[0].savedPath && hasNativeBridge() && NativeBridge.readSavedFile) {
-        refUrl = NativeBridge.readSavedFile(rh[0].savedPath) || null;
+      if (rh.length && rh[0].savedPath && hasNativeBridge()) {
+        refUrl = (await cachedReadFile(rh[0].savedPath)) || null;
       }
     } catch (e) {}
   }
@@ -2324,8 +2356,8 @@ async function refinePromptWithImage(btn) {
       thinking: { type: 'disabled' },
       max_tokens: 1200,
     });
-    const data = JSON.parse(resp.body);
-    if (resp.status !== 200) throw new Error(data.error?.message || ('HTTP ' + resp.status));
+    const data = parseRespJSON(resp);
+    if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
     let content = '';
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (msg) {
@@ -2539,8 +2571,8 @@ function resolveVideoResult(data) {
 async function submitVideoTask(body) {
   const url = apiUrl(state.baseUrl, videoEndpoint());
   const resp = await apiRequest(url, 'POST', apiJsonHeaders(), body);
-  const data = JSON.parse(resp.body);
-  if (resp.status >= 400) throw new Error(data.error?.message || `HTTP ${resp.status}`);
+  const data = parseRespJSON(resp);
+  if (resp.status >= 400) throw new Error(errorMessageOf(data, resp));
   return data;
 }
 
@@ -2551,8 +2583,8 @@ async function pollVideoTask(pollUrl, id, timeoutMs) {
   while (Date.now() - started < timeout) {
     if (!state.generating) throw new Error('cancel: 用户取消');
     const resp = await apiRequest(apiUrl(state.baseUrl, pollUrl), 'GET', apiJsonHeaders());
-    const data = JSON.parse(resp.body);
-    if (resp.status >= 400) throw new Error(data.error?.message || `HTTP ${resp.status}`);
+    const data = parseRespJSON(resp);
+    if (resp.status >= 400) throw new Error(errorMessageOf(data, resp));
     const status = (data.status || data.state || '').toLowerCase();
     const res = resolveVideoResult(data);
     if (res) return { ...data, ...res };
@@ -2943,8 +2975,8 @@ async function parseResponsesImageResponse(resp, prompt, isEdit) {
 
 // 纯解析 Responses API 响应(不保存历史)
 function parseResponsesImageResponseRaw(resp, prompt) {
-  const data = JSON.parse(resp.body);
-  if (resp.status !== 200) throw new Error(data.error?.message || `HTTP ${resp.status}`);
+  const data = parseRespJSON(resp);
+  if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
   const images = [];
   if (data.output) {
     for (const item of data.output) {
@@ -2968,8 +3000,8 @@ function parseResponsesImageResponseRaw(resp, prompt) {
 
 // 纯解析 Images API 响应(不保存历史)
 function parseImagesResponseRaw(resp, prompt) {
-  const data = JSON.parse(resp.body);
-  if (resp.status !== 200) throw new Error(data.error?.message || `HTTP ${resp.status}`);
+  const data = parseRespJSON(resp);
+  if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
   const images = [];
   if (data.data) {
     data.data.forEach(item => {
@@ -3226,7 +3258,7 @@ function applyEditedImageToGenerate(rawB64, maskB64, prompt) {
   state.maskB64 = maskB64 ? (maskB64.split(',')[1] || maskB64) : null;
   // 覆盖参考图: 清空后只保留编辑后的图(画布导出恒为 PNG)
   state.references = [];
-  addRefImage(raw, 'edited.png', 'image/png');
+  addRefImage(raw, 'edited.png', 'image/png').catch(function(e){ jsLog('W','Ref','编辑图落盘失败: '+e.message); });
   // 覆盖提示词
   if (typeof prompt === 'string' && prompt) {
     const promptInput = document.getElementById('promptInput');
@@ -3749,27 +3781,28 @@ function openHistoryCompare(item, src) {
 }
 
 // ===== 生成图 vs 参考原图 分屏对比查看 =====
-function openRefCompare(btnOrSrc) {
+async function openRefCompare(btnOrSrc) {
   const genSrc = typeof btnOrSrc === 'string' ? btnOrSrc : (btnOrSrc && btnOrSrc.dataset.src);
   if (!genSrc) { showToast('无图片可对比', 'error'); return; }
   // 参考原图: 优先用"本张生成图对应的参考图"(生成时记录的路径)
   let refUrl = null;
   const btnRef = (typeof btnOrSrc !== 'string') && btnOrSrc.dataset.ref;
-  if (btnRef && hasNativeBridge() && NativeBridge.readSavedFile) {
-    try { refUrl = NativeBridge.readSavedFile(btnRef); } catch (e) {}
+  if (btnRef && hasNativeBridge()) {
+    // 异步 + 缓存读, 避免同步 3MB 阻塞
+    refUrl = (await cachedReadFile(btnRef)) || null;
   }
   if (!refUrl && state.references.length && state.references[0] && state.references[0].b64) {
     const r = state.references[0];
     refUrl = 'data:' + (r.mime || 'image/png') + ';base64,' + r.b64;
-  } else if (!refUrl && state.previewItem && state.previewItem.refSavedPath && hasNativeBridge() && NativeBridge.readSavedFile) {
-    try { refUrl = NativeBridge.readSavedFile(state.previewItem.refSavedPath); } catch (e) {}
+  } else if (!refUrl && state.previewItem && state.previewItem.refSavedPath && hasNativeBridge()) {
+    refUrl = (await cachedReadFile(state.previewItem.refSavedPath)) || null;
   }
   // 兜底: 用最近上传的参考图(参考图历史)
   if (!refUrl) {
     try {
       const rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]');
-      if (rh.length && rh[0].savedPath && hasNativeBridge() && NativeBridge.readSavedFile) {
-        refUrl = NativeBridge.readSavedFile(rh[0].savedPath) || null;
+      if (rh.length && rh[0].savedPath && hasNativeBridge()) {
+        refUrl = (await cachedReadFile(rh[0].savedPath)) || null;
       }
     } catch (e) {}
   }
@@ -3865,12 +3898,12 @@ function copyPromptFromPreview() {
   });
 }
 
-function savePreviewImage() {
+async function savePreviewImage() {
   if (!state.previewItem) return;
   const item = state.previewItem;
   let src = item.b64 ? `data:image/${item.format || 'png'};base64,${item.b64}` : item.url;
-  if (!src && item.savedPath && hasNativeBridge() && NativeBridge.readSavedFile) {
-    try { src = NativeBridge.readSavedFile(item.savedPath); } catch (e) {}
+  if (!src && item.savedPath && hasNativeBridge()) {
+    src = (await cachedReadFile(item.savedPath)) || '';   // 异步读, 不阻塞 JS 线程
   }
   if (src) {
     if (item.kind === 'video') {
@@ -4899,8 +4932,8 @@ async function doAiGenerate(topic, cat, count) {
       ],
       max_tokens: count * 400,
     });
-    const data = JSON.parse(resp.body);
-    if (resp.status !== 200) throw new Error(data.error?.message || ('HTTP ' + resp.status));
+    const data = parseRespJSON(resp);
+    if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
     const content = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
     if (!content) throw new Error('LLM 未返回内容');
     // 解析 JSON 数组 (去掉 markdown + 兜底抠出数组)
