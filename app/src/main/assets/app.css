@@ -865,3 +865,7 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
   animation: none; }
 
 .cs-empty-alt { margin-top: 12px; }
+
+/* 不受支持的模型(MJ 异步任务等): 标灰但保留可选, 方便用户看到全貌 */
+.cs-option.unsupported .cs-opt-name { color: var(--fg-muted); }
+.cs-badge-no { color: var(--error) !important; }

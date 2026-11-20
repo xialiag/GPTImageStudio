@@ -539,7 +539,9 @@ function pickCustomSelect(opt, type) {
     localStorage.setItem('gpt_model', value);
     saveProfiles();
     applyModelCapabilities();
-    jsLog('I', 'Model', '设置后 state.model=' + state.model);
+    var drvSel = driverOf(state.modelMeta[value]);
+    if (drvSel === 'mj_async') showToast('Midjourney 为异步任务模型，本项目不支持直接出图', 'warn');
+    jsLog('I', 'Model', '设置后 state.model=' + state.model + ' driver=' + drvSel);
   } else if (type === 'apiMode') {
     setApiMode(value);
   }
@@ -708,6 +710,13 @@ function modelBadges(id) {
   if (/fast|flash|turbo|lite/i.test(id)) out.push({ t: '快', k: 'fast' });
   if (/pro|max|ultra/i.test(id)) out.push({ t: '旗舰', k: 'pro' });
   return out.slice(0, 3);
+}
+
+/** 该模型是否无法在本项目直接使用(返回原因字符串, null 表示可用) */
+function unsupportedReason(id) {
+  const drv = driverOf(state.modelMeta[id] || { id: id });
+  if (drv === 'mj_async') return 'MJ 异步任务，本项目不支持直接出图';
+  return null;
 }
 
 /** 模型能力画像: 决定参数区显示哪些项。
@@ -881,12 +890,14 @@ function renderImageModelMenu() {
       ids.forEach(id => {
         const active = id === state.model;
         const btn = document.createElement('button');
-        btn.className = 'cs-option' + (active ? ' active' : '');
+        const un = unsupportedReason(id);
+        btn.className = 'cs-option' + (active ? ' active' : '') + (un ? ' unsupported' : '');
         btn.dataset.value = id;
         const badges = modelBadges(id).map(b => '<span class="cs-badge cs-badge-' + b.k + '">' + b.t + '</span>').join('');
         btn.innerHTML = '<span class="cs-opt-name">' + escapeHtml(modelShortName(id, g.fam)) + '</span>' + badges +
+          (un ? '<span class="cs-badge cs-badge-no">不支持</span>' : '') +
           '<span class="cs-opt-check">' + (active ? '✓' : '') + '</span>';
-        btn.title = id + (state.modelMeta[id] && state.modelMeta[id].description ? '\n' + state.modelMeta[id].description : '');
+        btn.title = (un ? un + '\n' : '') + id + (state.modelMeta[id] && state.modelMeta[id].description ? '\n' + state.modelMeta[id].description : '');
         btn.onclick = () => pickCustomSelect(btn, 'model');
         listEl.appendChild(btn);
       });
@@ -2851,8 +2862,13 @@ function restoreVideoParams() {
 // ===== 文生图 (generate) =====
 async function generateImage(prompt, onImage) {
   // 记录实际使用的模型与 API 形态
-  jsLog('I', 'Model', '生成: model=' + state.model + ', apiMode=' + state.apiMode + ', requestPolicy=' + state.requestPolicy + ', format=' + state.format + ', baseUrl=' + state.baseUrl);
-  // 按 profile 配置的 apiMode 选端点, 与模型名解耦
+  jsLog('I', 'Model', '生成: model=' + state.model + ', apiMode=' + state.apiMode + ', driver=' + driverOf(state.modelMeta[state.model]) + ', baseUrl=' + state.baseUrl);
+  const drv = driverOf(state.modelMeta[state.model]);
+  // MJ 是异步任务型(MJ imagine/action), Responses/Images 两种同步 API 都不适用 → 明确告知而不是发必失败的请求
+  if (drv === 'mj_async') {
+    throw new Error('当前模型是 Midjourney 异步任务(‘' + state.model + '’), 本项目只支持同步出图的模型。请在模型列表选择 gpt-image / seedream / qwen-image 等同步模型');
+  }
+  // gemini 兼容端点通常同时接受 openai 风格, 按 apiMode 走即可
   if (state.apiMode === 'images') {
     return generateImageViaImagesAPI(prompt, null, onImage);
   }
