@@ -682,8 +682,9 @@ function modelCapabilities(id) {
   const cap = {
     isVideo: isVideo,
     // 尺寸: 只有 OpenAI 风格 images API 接受任意尺寸; 其余模型多只认比例
-    flexibleSize: /image-generation|dall-e-3|openai-绘图/.test(eps) && !/mj/.test(eps),
-    quality: /gpt-image|image-generation/.test(eps) && !/mj|doubao-seedream/i.test(id),
+    // 正则与 driverOf() 对齐: 端点标签在不同中转上可能写成 image-generation / images-generations / dall-e-3
+    flexibleSize: /image-generation|images-generations|dall-e-3|openai-绘图/.test(eps) && !/mj/.test(eps),
+    quality: /gpt-image|image-generation|images-generations/.test(eps) && !/mj|doubao-seedream/i.test(id),
     background: /gpt-image/.test(eps),
     moderation: /gpt-image/.test(eps),
     inputFidelity: /gpt-image/.test(eps),
@@ -752,21 +753,42 @@ function applyModelCapabilities() {
 /** 模型友好短名: 去掉家族前缀保留可区分部分 (gpt-image-2.6-sunburst → 2.6-sunburst) */
 function modelShortName(id, fam) {
   if (fam.key === 'other') return id;
-  const stripped = id.replace(fam.re, '').replace(/^[_-]+/, '');
+  // 家族正则在 id 中间也可能命中(doubao-seedream-3 / bytedance-seedream),
+  // 朴素剥除会留下 "doubao--3" / "bytedance-" 这种残缺串 → 剥除后折叠并清理首尾分隔符
+  let stripped = id.replace(fam.re, '')
+    .replace(/[_-]{2,}/g, '-')      // 折叠连续分隔符
+    .replace(/^[\s_-]+|[\s_-]+$/g, ''); // 去首尾残留
   // 剥离后太短(gpt-image-1 → "1" / veo_3_1 → "3_1")会失去辨识度 → 保留完整 id
-  return stripped.length >= 4 ? stripped : id;
+  return stripped.length >= 3 ? stripped : id;
 }
 
 /** 渲染模型选择菜单: 搜索框 + 按家族分组 + 能力徽标; 只渲染当前分类(图像/视频) */
 function renderImageModelMenu() {
   const menu = document.getElementById('csModelMenu');
   if (!menu) return;
+  // 重渲染会清空 menu 内容: 若此时抽屉开着, 已捕获的 input/listEl 会脱离 DOM。
+  // 先收起抽屉, 渲染完由用户再次打开(或调用方显式重开)。
+  if (typeof _modelSheet !== 'undefined' && _modelSheet && _modelSheet.classList.contains('open')) {
+    closeModelSheet();
+  }
   const wrap = document.getElementById('csModel');
   const label = wrap && wrap.querySelector('.cs-label');
   const models = state.taskType === 'video' ? state.videoModels : state.imageModels;
   if (models.length === 0) {
     menu.innerHTML = '<div class="cs-empty">暂未加载到模型，请检查 API 配置</div>';
-    if (label && !models.length) label.textContent = '选择模型';
+    if (label) label.textContent = '选择模型';
+    // 模型列表异步加载中时点触发器: 给出可点击的重试入口, 否则用户只会看到一个空下拉
+    wrap._onMenuOpen = () => {
+      openModelSheet(menu, null, () => {}, null);
+      const body = document.getElementById('modelSheetBody');
+      if (body) {
+        body.innerHTML = '<div class="cs-empty">' + (state.apiKey
+          ? '正在加载模型列表…<div class="cs-empty-alt"><button class="btn-sm btn-accent" type="button" id="csReload">重新加载</button></div>'
+          : '尚未配置 API Key') + '</div>';
+        const rb = body.querySelector('#csReload');
+        if (rb) rb.onclick = () => { closeModelSheet(); loadImageModels(); };
+      }
+    };
     return;
   }
   // 当前模型不在本分类列表里(如从图像切到视频) → 回落到第一个, 避免显示不存在的模型
@@ -848,22 +870,6 @@ function renderImageModelMenu() {
   renderList('');
   input.addEventListener('input', () => renderList(input.value));
 
-  // 键盘弹出/收起会改变可视高度: 重新贴合菜单, 避免被遮住一半
-  if (window.visualViewport && !window.__csMenuVvBound) {
-    window.__csMenuVvBound = true;
-    const fit = () => {
-      const open = document.querySelector('.cs-select.open');
-      if (!open) return;
-      const m = open.querySelector('.cs-menu');
-      if (!m) return;
-      const r = open.getBoundingClientRect();
-      const vv = window.visualViewport.height;
-      m.style.maxHeight = Math.min(Math.max(180, vv - r.bottom - 16), 460) + 'px';
-    };
-    window.visualViewport.addEventListener('resize', fit);
-    window.visualViewport.addEventListener('scroll', fit);
-  }
-
   applyModelCapabilities();
   // 打开为全屏抽屉: 页内 absolute 下拉在键盘弹出时会被整块顶出可视区(实测完全不可用),
   // 且上百个模型需要更大的展示空间。
@@ -892,15 +898,16 @@ function openModelSheet(menu, input, renderList, listEl) {
   }
   const body = _modelSheet.querySelector('#modelSheetBody');
   body.innerHTML = '';
-  body.appendChild(menu);            // 菜单节点移入抽屉
+  if (menu) body.appendChild(menu);   // 菜单节点移入抽屉
   _modelSheet.classList.add('open');
   document.body.classList.add('model-sheet-open');
-  input.value = '';
-  renderList('');
+  // input/listEl 可能为 null(空列表占位场景)或已脱离 DOM(重入重建), 全部守卫
+  if (input && input.isConnected !== false) { try { input.value = ''; } catch (e) {} }
+  if (typeof renderList === 'function') renderList('');
   setTimeout(() => {
-    try { input.focus(); } catch (e) {}
-    const act = listEl.querySelector('.cs-option.active');
-    if (act) act.scrollIntoView({ block: 'center' });
+    if (input && document.contains(input)) { try { input.focus(); } catch (e) {} }
+    const act = listEl && listEl.isConnected ? listEl.querySelector('.cs-option.active') : null;
+    if (act) { try { act.scrollIntoView({ block: 'center' }); } catch (e) {} }
   }, 60);
 }
 function closeModelSheet() {
@@ -1238,6 +1245,17 @@ function loadSettings() {
   renderWsBar();
   // 调式服务器开关状态 + 访问地址
   restoreVideoParams();
+  // 模型选择是核心操作, 但它位于「参数设置」折叠区内(.param-grid 默认 display:none)。
+  // 冷启动时若不主动展开, 用户根本看不到当前用的是什么模型 → 默认展开。
+  const ip0 = document.getElementById('imageParams');
+  if (ip0 && !localStorage.getItem('gpt_paramsCollapsed')) ip0.classList.add('open');
+  const ph0 = document.querySelector('.param-header');
+  if (ph0 && ip0 && ip0.classList.contains('open')) ph0.classList.add('open');
+  // 恢复上次的任务类型(图像/视频): 不恢复的话重启后永远回到图像, 而视频参数却还是上次的
+  const savedTaskType = localStorage.getItem('gpt_taskType');
+  if (savedTaskType === 'video' || savedTaskType === 'image') {
+    try { setTaskType(savedTaskType, false); } catch (e) {}
+  }
   var dbg = document.getElementById('debugServerToggle');
   if (dbg && hasNativeBridge() && NativeBridge.isDebugServerRunning) {
     dbg.checked = !!NativeBridge.isDebugServerRunning();
@@ -1362,6 +1380,8 @@ function switchTab(page) {
   // 生成按钮只属于生成页: 切到历史/焚决/设置时隐藏吸底条(参考图历史页也属于生成流程, 同样隐藏)
   const dock = document.getElementById('actionDock');
   if (dock) dock.classList.toggle('show', page === 'generate');
+  // 切页时关闭模型抽屉(否则会浮在新页面上)
+  if (typeof closeModelSheet === 'function') closeModelSheet();
   // 参考图历史页归属"历史"tab(底部高亮 history)
   if (page === 'refhistory') {
     const hb = document.querySelector('.nav-btn[data-page="history"]');
@@ -1388,6 +1408,9 @@ function toggleParams() {
     header.classList.toggle('open', open);
     header.setAttribute('aria-expanded', String(open));
   }
+  // 记住折叠意图: 用户主动收起后, 下次启动不再强制展开
+  if (open) localStorage.removeItem('gpt_paramsCollapsed');
+  else localStorage.setItem('gpt_paramsCollapsed', '1');
 }
 
 function setSize(btn) {
@@ -2581,12 +2604,18 @@ function buildVideoBody(prompt, driver) {
 
 // 视频自动落盘(应用私有目录, 防外链过期): 返回带 savedPath 的副本
 async function autoSaveVideo(v) {
-  if (!v || !v.url || !hasNativeBridge() || !NativeBridge.saveVideoToPrivateDir) return v;
+  if (!v || !v.url || !hasNativeBridge()) return v;
   const name = 'GPTImage_video_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.mp4';
   try {
-    const path = await bridgeInvoke('saveVideoToPrivateDir', v.url, name);
-    if (path) return Object.assign({}, v, { savedPath: path });
-  } catch (e) {}
+    // 必须用异步版: 同步版不回调, bridgeInvoke 会 60s 超时后 reject → 视频永远不落盘
+    if (NativeBridge.saveVideoToPrivateDirAsync) {
+      const path = await bridgeInvoke('saveVideoToPrivateDirAsync', v.url, name);
+      if (path) return Object.assign({}, v, { savedPath: path });
+    } else if (NativeBridge.saveVideoToPrivateDir) {
+      const path = NativeBridge.saveVideoToPrivateDir(v.url, name);
+      if (path) return Object.assign({}, v, { savedPath: path });
+    }
+  } catch (e) { jsLog('W', 'Video', '视频落盘失败: ' + e.message); }
   return v;
 }
 
@@ -2609,14 +2638,19 @@ async function generateVideo(prompt) {
 }
 
 // ===== 任务类型切换 (图像 / 视频) =====
-function setTaskType(type) {
+function setTaskType(type, persist) {
   state.taskType = type === 'video' ? 'video' : 'image';
+  if (persist !== false) localStorage.setItem('gpt_taskType', state.taskType);
   document.querySelectorAll('#taskTypeGroup .pill').forEach(function(p) {
     p.classList.toggle('active', p.dataset.task === state.taskType);
   });
-  renderImageModelMenu();
+  // 先回落模型再渲染菜单: 反序会让菜单按旧模型渲染一次(侧效应还会再改一次 state.model)
   const list = state.taskType === 'video' ? state.videoModels : state.imageModels;
-  if (list.length && !list.includes(state.model)) state.model = list[0];
+  if (list.length && !list.includes(state.model)) {
+    state.model = list[0];
+    saveProfiles();   // 回落结果要持久化, 否则重载后仍指向不存在的模型
+  }
+  renderImageModelMenu();
   syncCustomSelect('csModel', 'model', state.model);
   const imgP = document.getElementById('imageParams');
   const vidP = document.getElementById('videoParams');
@@ -3326,14 +3360,16 @@ function getHistory() {
 }
 
 async function saveToHistory(item) {
+  // 参考图必须在第一个 await 之前同步快照: 批处理每张图会临时改 state.references 并在
+  // finally 里还原, 一旦在这里 await 过, 读到的就是下一张(或空)的参考图 → 历史"对比原图"全部错配。
+  const refSnapshot = (state.references && state.references[0]) ? state.references[0] : null;
   // 生成即自动落盘到应用私有目录(免权限, 一直保留; 用户删历史才删) — 异步, 不阻塞 UI
   await autoSaveImage(item);
   // 编辑(图生图)时记录用到的参考原图, 供历史页"对比原图"用(即使参考图之后被删)
-  if (item.isEdit && state.references.length && hasNativeBridge() && NativeBridge.saveToPrivateDirAsync) {
+  if (item.isEdit && refSnapshot && hasNativeBridge() && NativeBridge.saveToPrivateDirAsync) {
     try {
-      const ref = state.references[0];
-      const refName = 'ref_' + Date.now() + '.' + (ref.mime === 'image/jpeg' ? 'jpg' : 'png');
-      const refPath = await bridgeInvoke('saveToPrivateDirAsync', ref.b64, refName).catch(() => '');
+      const refName = 'ref_' + Date.now() + '.' + (refSnapshot.mime === 'image/jpeg' ? 'jpg' : 'png');
+      const refPath = await bridgeInvoke('saveToPrivateDirAsync', refSnapshot.b64, refName).catch(() => '');
       if (refPath) { item.refSavedPath = refPath; state.lastEditRefSavedPath = refPath; }
     } catch (e) {}
   }
@@ -3342,9 +3378,8 @@ async function saveToHistory(item) {
     _fileImageCacheSet(item.savedPath, 'data:image/' + (item.format || 'png') + ';base64,' + item.b64);
   }
   // 图生图参考原图同样填缓存(供"原图对比"快速显示)
-  if (item.refSavedPath && state.references.length && state.references[0]) {
-    const ref = state.references[0];
-    _fileImageCacheSet(item.refSavedPath, 'data:' + (ref.mime || 'image/png') + ';base64,' + ref.b64);
+  if (item.refSavedPath && refSnapshot) {
+    _fileImageCacheSet(item.refSavedPath, 'data:' + (refSnapshot.mime || 'image/png') + ';base64,' + refSnapshot.b64);
   }
   // 已有落盘文件则不存大 base64(只存路径), 避免 localStorage 超配额
   if (item.savedPath) { delete item.b64; }
@@ -4001,6 +4036,56 @@ function escapeHtml(str) {
   if (str === null || str === undefined) return '';
   return String(str).replace(/[&<>"']/g, function(c) { return _HTML_ESC[c]; });
 }
+
+// ===== 软键盘避让 =====
+// edge-to-edge + adjustResize 失效: 键盘会直接盖住获焦输入框, 需要自己把输入框滚进可见区。
+// 原生注入 --ime-bottom(键盘高度, CSS px), 这里据此把输入框下方留出足够空间。
+(function initImeAvoid() {
+  function adjust(el) {
+    if (!el) return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const ime = Math.max(0, vv.height > 0 ? (window.innerHeight - vv.height - vv.offsetTop) : 0);
+    // 用可视区底部与输入框底部的差值判断是否被遮住
+    const rect = el.getBoundingClientRect();
+    const overlap = rect.bottom - (vv.offsetTop + vv.height) + 24;
+    if (overlap > 0) {
+      window.scrollBy({ top: overlap, behavior: 'smooth' });
+    }
+  }
+  document.addEventListener('focusin', (e) => {
+    const t = e.target;
+    if (!t || !/^(INPUT|TEXTAREA)$/.test(t.tagName)) return;
+    setTimeout(() => adjust(t), 320); // 等键盘动画
+  });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', () => {
+      const t = document.activeElement;
+      if (t && /^(INPUT|TEXTAREA)$/.test(t.tagName)) adjust(t);
+    });
+  }
+})();
+
+// ===== 返回键: 由原生 OnBackPressedDispatcher 调用, 返回 true 表示已消费 =====
+// 层级从高到低: 模型抽屉 → 画布 → 对话框 → 预览 → 对比 → 非生成页(回生成页) → 退出
+window.handleBackPress = function () {
+  if (typeof _modelSheet !== 'undefined' && _modelSheet && _modelSheet.classList.contains('open')) {
+    closeModelSheet(); return true;
+  }
+  if (typeof CanvasEditor !== 'undefined' && typeof CanvasEditor.isOpen === 'function' && CanvasEditor.isOpen()) {
+    CanvasEditor.close(); return true;
+  }
+  var dlg = document.getElementById('dialog');
+  if (dlg && !dlg.classList.contains('hidden')) { if (typeof dialogCancel === 'function') dialogCancel(); else dlg.classList.add('hidden'); return true; }
+  var pm = document.getElementById('previewModal');
+  if (pm && !pm.classList.contains('hidden')) { closePreview(); return true; }
+  var cm = document.getElementById('compareModal');
+  if (cm && !cm.classList.contains('hidden')) { closeHistoryCompare(); return true; }
+  // 子页面 → 回到生成页
+  var active = document.querySelector('.tab-page.active');
+  if (active && active.id !== 'page-generate') { switchTab('generate'); return true; }
+  return false; // 交给系统(退出)
+};
 
 // ===== 键盘快捷键 =====
 document.addEventListener('keydown', (e) => {

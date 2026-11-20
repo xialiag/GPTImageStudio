@@ -1011,5 +1011,9 @@
   window.CanvasEditor = {
     open: open,
     close: close,
+    /** 是否正在显示(供返回键判断) */
+    isOpen() {
+      return !!(els && els.overlay && els.overlay.style.display !== 'none' && els.overlay.style.display !== '');
+    },
   };
 })();

@@ -51,6 +51,9 @@ class ImageBridge(
     // 进行中的 OkHttp Call 登记表: 供 cancelRequest 真正中断(旧实现是空函数, 取消后请求照常跑完并计费)
     private val activeCalls = ConcurrentHashMap<String, Call>()
 
+    // WebView 销毁后不能再 evaluateJavascript; 后台任务(可能正在写盘, 不可中断)完成时会走到 postResult
+    @Volatile private var released = false
+
     private val fileIo = (Executors.newFixedThreadPool(3) as ThreadPoolExecutor).apply {
         setKeepAliveTime(15, TimeUnit.SECONDS)
         allowCoreThreadTimeOut(true)
@@ -271,6 +274,27 @@ class ImageBridge(
         }
     }
 
+    /** 异步版视频落盘。上面的同步版会被 JS 用 bridgeInvoke(requestId, ...) 调用 ——
+     *  那会让 WebView 多传一个 requestId 参数并期待 postResult 回调, 而同步版从不回调,
+     *  导致 Promise 只能等 60s 超时 reject, 视频 savedPath 恒为空(外链过期后视频彻底丢失)。 */
+    @JavascriptInterface
+    fun saveVideoToPrivateDirAsync(requestId: String, videoUrl: String, filename: String) {
+        fileIo.execute {
+            try {
+                val bytes = downloadBytes(videoUrl)
+                val file = saveToAppDir(bytes, filename)
+                val result = if (file != null) {
+                    Logger.i(TAG, "视频落盘(async): ${file.absolutePath} bytes=${bytes.size}")
+                    file.absolutePath
+                } else ""
+                postResult(requestId, JSONObject().apply { put("result", result) }.toString())
+            } catch (e: Exception) {
+                Log.e(TAG, "saveVideoToPrivateDirAsync failed", e)
+                postError(requestId, e.message ?: "video save error")
+            }
+        }
+    }
+
     private fun saveVideoToMediaStore(bytes: ByteArray, filename: String): Boolean {
         return try {
             val outputDir = prefs.getString("save_dir", defaultSaveDir) ?: defaultSaveDir
@@ -455,9 +479,12 @@ class ImageBridge(
     }
     // ===== 落盘/读图桥 =====
     fun release() {
+        released = true   // 先置位: 之后任何 postResult/postError 直接丢弃, 不再碰已销毁的 WebView
         activeCalls.values.forEach { runCatching { it.cancel() } }
         activeCalls.clear()
-        fileIo.shutdownNow()
+        // shutdown 而非 shutdownNow: 让已排队的落盘任务跑完(避免生成图不落盘)。
+        // 不在主线程 awaitTermination —— onDestroy 阻塞会造成 ANR, 任务完成时 postResult 已被 released 丢弃。
+        fileIo.shutdown()
     }
 
     // ===== 异步落盘/读图桥 (大 base64/大文件走后台线程, 避免同步桥阻塞 JS 主线程) =====
@@ -609,6 +636,7 @@ class ImageBridge(
     }
 
     private fun postResult(requestId: String, data: String) {
+        if (released) return
         // data 可能是任意 API 响应体(含 U+2028/U+2029/裸换行/引号), 直接拼进 JS 会语法报错并使回调静默丢失
         // → 用 JSONObject.quote 生成合法 JS 字符串字面量, 由 JS 侧 JSON.parse
         val jsArg = org.json.JSONObject.quote(data)
@@ -620,6 +648,7 @@ class ImageBridge(
     }
 
     private fun postError(requestId: String, message: String) {
+        if (released) return
         // 同 postResult: 手写转义漏 \r/\t/U+2028, 上游错误体原样透传时会让 evaluateJavascript 语法报错,
         // 导致 Promise 永不 reject(只能等超时)
         val jsArg = org.json.JSONObject.quote(message)
@@ -652,6 +681,21 @@ class ImageBridge(
     }
 
     // 复制文本到系统剪贴板 (可靠, 替代 navigator.clipboard)
+    // ===== 返回键: 由 JS 决定是否消费(关闭浮层/抽屉/画布等) =====
+    @Volatile private var backPressedCallback: ((Boolean) -> Unit)? = null
+
+    /** JS 侧(window.handleBackPress)返回 true 表示已消费(关闭了某个浮层) */
+    fun requestBackPress(onHandled: (Boolean) -> Unit) {
+        backPressedCallback = onHandled
+        activity.runOnUiThread {
+            webView.evaluateJavascript("(function(){try{return !!(window.handleBackPress&&window.handleBackPress());}catch(e){return false;}})()") { raw ->
+                val handled = raw == "true"
+                backPressedCallback = null
+                onHandled(handled)
+            }
+        }
+    }
+
     @JavascriptInterface
     fun copyToClipboard(text: String): Boolean {
         return try {

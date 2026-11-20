@@ -70,8 +70,11 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(webView) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            lastInsetTop = bars.top
-            lastInsetBottom = maxOf(bars.bottom, ime.bottom)
+            // --inset-bottom 只能是"手势条/导航栏"安全区, 绝不能放进 IME 高度:
+            // 否则输入框获焦时底栏高度变成 56+IME(≈380px), 整个底部导航撑成半屏色块。
+            lastInsetTop = maxOf(bars.top, insets.getInsets(WindowInsetsCompat.Type.displayCutout()).top)
+            lastInsetBottom = bars.bottom
+            lastImeBottom = ime.bottom
             // insets 监听早于页面加载, 此时 evaluateJavascript 会丢; 由 onPageFinished 兜底重放
             if (pageLoaded) injectInsets()
             insets
@@ -84,6 +87,8 @@ class MainActivity : AppCompatActivity() {
         DebugServer.start(this)
 
         setupWebView()
+        onBackPressedDispatcher.addCallback(this, backCallback)
+        backCallback.isEnabled = true
         webView.addJavascriptInterface(bridge, "NativeBridge")
         webView.loadUrl("file:///android_asset/index.html")
     }
@@ -156,6 +161,7 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile private var lastInsetTop = 0
     @Volatile private var lastInsetBottom = 0
+    @Volatile private var lastImeBottom = 0
     @Volatile private var pageLoaded = false
 
     /** 把系统栏高度写进 CSS 变量, 由页面自己控制安全区(避免与原生 padding 双重计算)
@@ -165,8 +171,10 @@ class MainActivity : AppCompatActivity() {
         val d = resources.displayMetrics.density
         val topCss = lastInsetTop / d
         val bottomCss = lastInsetBottom / d
+        val imeCss = lastImeBottom / d
         val js = "document.documentElement.style.setProperty('--inset-top','${topCss}px');" +
-            "document.documentElement.style.setProperty('--inset-bottom','${bottomCss}px');"
+            "document.documentElement.style.setProperty('--inset-bottom','${bottomCss}px');" +
+            "document.documentElement.style.setProperty('--ime-bottom','${imeCss}px');"
         webView.post { webView.evaluateJavascript(js, null) }
     }
 
@@ -187,6 +195,18 @@ class MainActivity : AppCompatActivity() {
                 addCategory(Intent.CATEGORY_OPENABLE)
             }
             filePickerLauncher.launch(docIntent)
+        }
+    }
+
+    // 返回键: 先问 JS 是否有关闭浮层(抽屉/预览/对话框/画布), 没有才真正退出
+    private val backCallback = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            bridge.requestBackPress { handled ->
+                if (!handled) {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
         }
     }
 
