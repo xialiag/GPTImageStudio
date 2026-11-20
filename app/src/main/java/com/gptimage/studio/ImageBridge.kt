@@ -553,6 +553,16 @@ class ImageBridge(
         }
     }
 
+    /** 版本号从 BuildConfig 读: 避免 build.gradle 与关于页文案长期不同步(曾出现 1.0.0 vs 1.1.0) */
+    @JavascriptInterface
+    fun getAppVersion(): String {
+        return try {
+            val pm = activity.packageManager
+            val info = pm.getPackageInfo(activity.packageName, 0)
+            (info.versionName ?: "") + " (" + (if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()) + ")"
+        } catch (e: Exception) { "" }
+    }
+
     @JavascriptInterface
     fun getSaveDir(): String {
         return prefs.getString("save_dir", defaultSaveDir) ?: defaultSaveDir

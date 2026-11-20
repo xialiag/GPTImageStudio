@@ -1317,6 +1317,11 @@ function loadSettings() {
   if (dbg && hasNativeBridge() && NativeBridge.isDebugServerRunning) {
     dbg.checked = !!NativeBridge.isDebugServerRunning();
   }
+  // 版本号以原生实际安装的为准(防止关于页与 build.gradle 漂移)
+  var verEl = document.getElementById('aboutVer');
+  if (verEl && hasNativeBridge() && NativeBridge.getAppVersion) {
+    try { var v = NativeBridge.getAppVersion(); if (v) verEl.textContent = 'v' + v; } catch (e) {}
+  }
   var surl = document.getElementById('debugServerUrl');
   if (surl && hasNativeBridge() && NativeBridge.getDebugServerUrl) {
     surl.textContent = NativeBridge.getDebugServerUrl();
