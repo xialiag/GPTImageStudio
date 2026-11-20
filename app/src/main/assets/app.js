@@ -1713,8 +1713,12 @@ function initPresets() { renderPresets(); }
 function saveCurrentAsPreset() {
   showInputDialog('保存预设', '我的预设', '输入预设名称', (name) => {
     if (!name) return;
+    // 高级参数(能力驱动后可见的那几项)也要存, 否则"复现历史/预设"时结果不一致
     const preset = { name: name, size: state.size, quality: state.quality, format: state.format,
-      n: state.n, model: state.model, style: state.style, seed: state.seed, negativePrompt: state.negativePrompt };
+      n: state.n, model: state.model, style: state.style, seed: state.seed, negativePrompt: state.negativePrompt,
+      background: state.background, moderation: state.moderation, inputFidelity: state.inputFidelity,
+      outputCompression: state.outputCompression,
+      taskType: state.taskType };
     state.presets.push(preset);
     localStorage.setItem('gpt_presets', JSON.stringify(state.presets));
     renderPresets();
@@ -1726,8 +1730,23 @@ function applyPreset(idx) {
   const p = state.presets[idx];
   if (!p) return;
   state.size = p.size; state.quality = p.quality; state.format = p.format;
-  state.n = p.n; state.model = p.model; state.style = p.style || '';
+  state.n = p.n; state.style = p.style || '';
   state.seed = p.seed || ''; state.negativePrompt = p.negativePrompt || '';
+  // 高级参数(老预设没有这些字段 → 保持当前值不动)
+  if (p.background !== undefined) state.background = p.background;
+  if (p.moderation !== undefined) state.moderation = p.moderation;
+  if (p.inputFidelity !== undefined) state.inputFidelity = p.inputFidelity;
+  if (p.outputCompression !== undefined) state.outputCompression = p.outputCompression;
+  if (p.background !== undefined) localStorage.setItem('gpt_background', state.background);
+  if (p.moderation !== undefined) localStorage.setItem('gpt_moderation', state.moderation);
+  if (p.inputFidelity !== undefined) localStorage.setItem('gpt_inputFidelity', state.inputFidelity);
+  if (p.outputCompression !== undefined) localStorage.setItem('gpt_outputCompression', state.outputCompression);
+  // 先切任务类型(它会把 model 回落到新分类的合法值), 再写回预设的 model, 否则会被覆盖
+  if (p.taskType && p.taskType !== state.taskType) setTaskType(p.taskType, false);
+  if (p.model) state.model = p.model;
+  // 预设的模型可能不在当前分类列表里(跨分类切换) → 回落到该分类第一个, 避免发给上游报错
+  const usable = state.taskType === 'video' ? state.videoModels : state.imageModels;
+  if (usable.length && !usable.includes(state.model)) state.model = usable[0];
   localStorage.setItem('gpt_size', state.size);
   localStorage.setItem('gpt_quality', state.quality);
   localStorage.setItem('gpt_format', state.format);
@@ -1736,8 +1755,40 @@ function applyPreset(idx) {
   localStorage.setItem('gpt_style', state.style);
   localStorage.setItem('gpt_seed', state.seed);
   localStorage.setItem('gpt_negPrompt', state.negativePrompt);
-  loadSettings();
+  // 只刷新与预设相关的 UI: 直接 loadSettings() 会重跑 loadProfiles/setTaskType,
+  // 把当前展开的模型抽屉、批处理开关等一起重置掉, 交互上很突兀
+  syncCustomSelect('csModel', 'model', state.model);
+  applyModelCapabilities();
+  syncControlsFromState();
   showToast('已应用预设: ' + p.name);
+}
+
+/** 把 state 中的尺寸/质量/格式/数量/风格同步到控件选中态(applyPreset 用) */
+function syncControlsFromState() {
+  document.querySelectorAll('#sizeBtns .size-btn[data-size]').forEach(function (b) {
+    b.classList.toggle('active', b.dataset.size === state.size);
+  });
+  document.querySelectorAll('#qualityGroup .pill').forEach(function (b) {
+    b.classList.toggle('active', b.dataset.val === state.quality);
+  });
+  document.querySelectorAll('#formatGroup .pill').forEach(function (b) {
+    b.classList.toggle('active', b.dataset.val === state.format);
+  });
+  document.querySelectorAll('#nGroup .pill').forEach(function (b) {
+    b.classList.toggle('active', String(state.n) === b.dataset.val);
+  });
+  document.querySelectorAll('#styleGroup .pill').forEach(function (b) {
+    b.classList.toggle('active', (b.dataset.val || '') === (state.style || ''));
+  });
+  var sW = document.getElementById('sizeW'), sH = document.getElementById('sizeH');
+  if (sW && sH && /^\d+x\d+$/.test(state.size || '')) {
+    var parts = state.size.split('x');
+    sW.value = parts[0]; sH.value = parts[1];
+  }
+  var seedEl = document.getElementById('seedInput');
+  if (seedEl) seedEl.value = state.seed || '';
+  var negEl = document.getElementById('negPromptInput');
+  if (negEl) negEl.value = state.negativePrompt || '';
 }
 
 function deletePreset(idx) {
