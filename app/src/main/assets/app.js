@@ -3937,7 +3937,9 @@ async function saveResultImage(btnOrSrc, ts) {
   if (!src) return;
   if (src.startsWith('data:')) {
     const b64 = src.split(',')[1];
-    const ext = curExt();
+    // 扩展名取 data URL 头里的真实 mime: 用 state.format 会在"生成后用户又改了格式"时存错扩展名
+    const dm = /^data:image\/([a-z]+)/i.exec(src);
+    const ext = dm ? (dm[1].toLowerCase() === 'jpeg' ? 'jpg' : dm[1].toLowerCase()) : curExt();
     const name = `GPTImage_${ts}.${ext}`;
     if (hasNativeBridge()) {
       if (target === 'dir') {
@@ -3957,7 +3959,7 @@ async function saveResultImage(btnOrSrc, ts) {
       showToast('已下载');
     }
   } else if (src.startsWith('http')) {
-    const name = kind === 'video' ? `GPTImage_${ts}.mp4` : `GPTImage_${ts}.png`;
+    const name = kind === 'video' ? `GPTImage_${ts}.mp4` : `GPTImage_${ts}.png`;   // URL 结果: 按 kind 取扩展名
     if (hasNativeBridge()) {
       if (target === 'dir') {
         saveWithPermission('', name, src, true);
