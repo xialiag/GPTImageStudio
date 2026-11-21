@@ -1778,11 +1778,18 @@ function renderPromptHistory() {
       : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
     div.innerHTML = '<span class="phi-text">' + escapeHtml(p.length > 40 ? p.slice(0, 40) + '...' : p) + '</span>'
       + '<span class="phi-fav ' + (isFav ? 'faved' : '') + '">' + favIcon + '</span>';
-    div.title = p;
+    // title 只在被截断时给全量提示, 否则长提示词会弹出巨大 tooltip 遮挡界面
+    div.title = p.length > 40 ? (p.slice(0, 200) + (p.length > 200 ? '…' : '')) : p;
     div.onclick = function(e) {
       if (e.target.closest('.phi-fav')) return;
       document.getElementById('promptInput').value = p;
       document.getElementById('charCount').textContent = p.length;
+      // 选中即用: 自动收起折叠区, 把空间还给提示词输入框
+      const sec = document.getElementById('promptHistorySection');
+      if (sec && !sec.classList.contains('collapsed')) {
+        sec.classList.add('collapsed');
+        safeSetItem('gpt_promptHistoryCollapsed', '1');
+      }
     };
     div.querySelector('.phi-fav').onclick = function(e) {
       e.stopPropagation();
@@ -1807,10 +1814,16 @@ function toggleFavPromptHistory(p) {
 }
 
 function clearPromptHistory() {
-  state.promptHistory = [];
-  localStorage.removeItem('gpt_promptHistory');
-  renderPromptHistory();
-  showToast('提示词历史已清空');
+  // 与其它删除操作保持一致: 先确认(原来点了立即清空, 误触无法恢复)
+  if (!state.promptHistory.length) { showToast('没有可清空的提示词历史'); return; }
+  showConfirmDialog('清空历史提示词', '确定清空全部 ' + state.promptHistory.length + ' 条历史提示词？', () => {
+    state.promptHistory = [];
+    state.favPromptHistory = [];
+    safeSetItem('gpt_favPromptHistory', '[]');
+    localStorage.removeItem('gpt_promptHistory');
+    renderPromptHistory();
+    showToast('提示词历史已清空');
+  });
 }
 
 // ===== 参数预设 =====
@@ -2712,6 +2725,8 @@ async function generate() {
     resultArea.classList.remove('hidden');
     updateTaskStatus('生成完成，共 ' + result.length + (state.taskType === 'video' ? ' 段视频' : ' 张'), 'done');
     showToast(`生成完成 · ${result.length} ${state.taskType === 'video' ? '段视频' : '张图片'}`);
+    // 把用户实际用过的提示词记入「历史提示词」(原来只有"使用焚决"时才记, 手输的从不进历史)
+    if (result.length > 0) savePromptHistory(prompt);
     // 生成后刷新历史页(数据已落盘, 切回历史即见新图, 读图走缓存)
     loadHistory();
   } catch (e) {
