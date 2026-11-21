@@ -56,6 +56,21 @@ class ImageBridge(
         }
     }
 
+    /**
+     * 统一的 IO 线程池提交入口。
+     * release() 里 fileIo.shutdown() 之后, 直接 fileIo.execute{} 会抛 RejectedExecutionException
+     * —— 而这些都是 @JavascriptInterface 方法, 异常会穿到 WebView 的 JS 线程直接崩掉应用
+     * (Activity 重建/旋转屏期间最容易触发)。这里吞掉并回一个失败结果。
+     */
+    private fun submitIo(requestId: String?, task: () -> Unit) {
+        try {
+            fileIo.execute { if (!released) runCatching { task() } }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            Logger.w(TAG, "IO 池已关闭, 丢弃任务: ${e.message}")
+            if (requestId != null) runCatching { postError(requestId, "应用正在退出，任务已取消") }
+        }
+    }
+
     @JavascriptInterface
     fun httpRequest(requestId: String, url: String, method: String, headersJson: String, bodyJson: String) {
         thread(start = true, isDaemon = true) {
@@ -204,7 +219,7 @@ class ImageBridge(
      *  3MB 图约 200-500ms, 连续保存时明显卡顿。 */
     @JavascriptInterface
     fun saveImageAsync(requestId: String, base64Data: String, filename: String) {
-        fileIo.execute {
+        submitIo(requestId) {
             try {
                 val bytes = Base64.decode(base64Data, Base64.DEFAULT)
                 val mime = mimeOf(File(filename))
@@ -268,7 +283,7 @@ class ImageBridge(
     /** 异步版保存 URL 图片: 同步版在 @JavascriptInterface 里整段下载, 大图会冻结 JS 线程 */
     @JavascriptInterface
     fun saveImageFromUrlAsync(requestId: String, imageUrl: String, filename: String) {
-        fileIo.execute {
+        submitIo(requestId) {
             val ok = try {
                 val bytes = downloadBytes(imageUrl)
                 val mime = mimeOf(File(filename))
@@ -299,7 +314,7 @@ class ImageBridge(
      *  会冻结 WebView 的 JS 线程数分钟 → 全界面按钮失灵 → 系统弹 ANR。 */
     @JavascriptInterface
     fun saveVideoFromUrlAsync(requestId: String, videoUrl: String, filename: String) {
-        fileIo.execute {
+        submitIo(requestId) {
             try {
                 val bytes = downloadBytes(videoUrl)
                 val ok = saveVideoToMediaStore(bytes, filename)
@@ -330,7 +345,7 @@ class ImageBridge(
      *  导致 Promise 只能等 60s 超时 reject, 视频 savedPath 恒为空(外链过期后视频彻底丢失)。 */
     @JavascriptInterface
     fun saveVideoToPrivateDirAsync(requestId: String, videoUrl: String, filename: String) {
-        fileIo.execute {
+        submitIo(requestId) {
             try {
                 val bytes = downloadBytes(videoUrl)
                 val file = saveToAppDir(bytes, filename)
@@ -481,7 +496,7 @@ class ImageBridge(
     // ===== 异步落盘/读图桥 (大 base64/大文件走后台线程, 避免同步桥阻塞 JS 主线程) =====
     @JavascriptInterface
     fun saveToPrivateDirAsync(requestId: String, base64Data: String, filename: String) {
-        fileIo.execute {
+        submitIo(requestId) {
             try {
                 val bytes = Base64.decode(base64Data, Base64.DEFAULT)
                 val file = saveToAppDir(bytes, filename)
@@ -499,12 +514,12 @@ class ImageBridge(
 
     @JavascriptInterface
     fun readSavedFileAsync(requestId: String, path: String) {
-        fileIo.execute {
+        submitIo(requestId) {
             try {
                 val f = File(path)
                 if (!f.exists()) {
                     postResult(requestId, JSONObject().apply { put("result", "") }.toString())
-                    return@execute
+                    return@submitIo
                 }
                 val bytes = f.readBytes()
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -655,7 +670,7 @@ class ImageBridge(
     /** 异步版: 保存 URL(图或视频)到指定目录。同步版会让 JS 线程整段等下载完成。 */
     @JavascriptInterface
     fun saveUrlToDirAsync(requestId: String, imageUrl: String, filename: String, dir: String) {
-        fileIo.execute {
+        submitIo(requestId) {
             try {
                 val bytes = downloadBytes(imageUrl)
                 val target = normalizeSaveDir(dir)
@@ -775,7 +790,7 @@ class ImageBridge(
     /** 异步版: 同步下载大图再复制会冻结 JS 线程 */
     @JavascriptInterface
     fun copyImageFromUrlToClipboardAsync(requestId: String, imageUrl: String, mime: String) {
-        fileIo.execute {
+        submitIo(requestId) {
             val ok = try { copyBytesToClipboard(downloadBytes(imageUrl), mime) }
                      catch (e: Exception) { Log.e(TAG, "copyImageFromUrlToClipboardAsync failed", e); false }
             postResult(requestId, JSONObject().apply { put("result", ok) }.toString())
