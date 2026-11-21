@@ -3911,6 +3911,7 @@ function deleteRefHistoryItem(i) {
   const item = rh[i];
   if (item && item.savedPath && hasNativeBridge() && NativeBridge.deleteSavedFile) {
     try { NativeBridge.deleteSavedFile(item.savedPath); } catch (e) {}
+    invalidateFileCache(item.savedPath);   // 同步清读图缓存, 否则同路径重传会显示旧图
   }
   rh.splice(i, 1);
   localStorage.setItem('gpt_refHistory', JSON.stringify(rh));
@@ -3925,6 +3926,7 @@ function clearRefHistory() {
     rh.forEach(function(item) {
       if (item.savedPath && hasNativeBridge() && NativeBridge.deleteSavedFile) {
         try { NativeBridge.deleteSavedFile(item.savedPath); } catch (e) {}
+        invalidateFileCache(item.savedPath);
       }
     });
     localStorage.removeItem('gpt_refHistory');

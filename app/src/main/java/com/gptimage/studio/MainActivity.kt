@@ -129,6 +129,29 @@ class MainActivity : AppCompatActivity() {
                 return super.onConsoleMessage(cm)
             }
 
+            // target="_blank" 的链接默认不会触发 shouldOverrideUrlLoading, 而是走 onCreateWindow;
+            // 不实现它 → 关于页的「OpenAI 文档 / GitHub」点了毫无反应
+            override fun onCreateWindow(
+                view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?
+            ): Boolean {
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                // 用一个临时 WebView 承接新窗口请求, 拿到 URL 后用系统浏览器打开
+                val tmp = WebView(this@MainActivity)
+                tmp.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView?, req: android.webkit.WebResourceRequest?): Boolean {
+                        val url = req?.url?.toString()
+                        if (!url.isNullOrEmpty()) {
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        }
+                        v?.destroy()
+                        return true
+                    }
+                }
+                transport.webView = tmp
+                resultMsg.sendToTarget()
+                return true
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 callback: ValueCallback<Array<Uri>>?,
