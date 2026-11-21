@@ -3291,7 +3291,12 @@ function updateTaskStatus(text, type) {
   }
   if (type === 'error') {
     badge.textContent = '失败'; badge.className = 'task-status-badge error';
-    body.textContent = text || '生成失败'; return;
+    // 失败时给重试入口: toast 几秒就消失, 长错误详情读不完也无从操作
+    body.innerHTML = '<span class="task-err-text">' + escapeHtml(text || '生成失败') + '</span>' +
+      '<button class="btn-sm task-retry" type="button">重试</button>';
+    const rb = body.querySelector('.task-retry');
+    if (rb) rb.onclick = function () { if (typeof generate === 'function') generate(); };
+    return;
   }
   if (type === 'done') {
     badge.textContent = '完成'; badge.className = 'task-status-badge done';
@@ -4334,11 +4339,14 @@ function jsLog(level, tag, msg) {
 
 function showToast(msg, type = 'ok') {
   const el = document.getElementById('toast');
+  if (!el) return;   // DOM 未就绪(极早期调用)时不要抛错
   el.textContent = msg;
   el.className = 'toast ' + type;
   el.classList.remove('hidden');
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.add('hidden'), 2500);
+  // 长消息给更长的停留时间(错误详情动辄两三行, 2.5s 读不完)
+  const ms = Math.min(6000, 2500 + Math.max(0, String(msg || '').length - 20) * 40);
+  el._timer = setTimeout(() => el.classList.add('hidden'), ms);
 }
 
 function vibrate(ms = 50) {

@@ -574,7 +574,8 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 .dialog-form-mode .select-wrap select { width: 100%; background: var(--bg-input); border: 1px solid var(--border-light);
   border-radius: var(--radius-sm); padding: 9px 12px; font-size: var(--fs-sm); color: var(--fg); }
 
-.toast { position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); max-width: 80vw;
+/* toast 位置: 底栏(56px+safe) + 生成吸底条(~70px) 之上, 否则会被遮住 */
+.toast { position: fixed; left: 50%; bottom: calc(150px + var(--safe-bottom)); transform: translateX(-50%); max-width: 80vw;
   padding: 10px 18px; border-radius: var(--radius); background: var(--bg-card);
   border: 1px solid var(--border); color: var(--fg); font-size: var(--fs-sm); font-weight: 500;
   box-shadow: var(--shadow); z-index: 200; pointer-events: none; text-align: center;
@@ -881,3 +882,9 @@ body.ai-busy .ref-tool,
 body.ai-busy .prompt-get,
 body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { body.ai-busy::before { animation: none; background: var(--accent); } }
+
+/* 任务状态卡: 失败时的错误详情 + 重试按钮 */
+.task-err-text { display: block; white-space: pre-wrap; word-break: break-word;
+  max-height: 120px; overflow-y: auto; }
+.task-retry { margin-top: 8px; align-self: flex-start; }
+.task-status-card { display: flex; flex-direction: column; }
