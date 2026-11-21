@@ -56,6 +56,22 @@ class ImageBridge(
         }
     }
 
+    // HTTP 请求发起用的线程池: 原来每次 httpRequest 都 thread{} 新建 OS 线程(无上限、无复用)。
+    // n>1 并发 + 视频 5s 轮询下线程数持续累积。Cached 池空闲 30s 回收, 峰值有界。
+    private val networkIo = Executors.newCachedThreadPool { r ->
+        Thread(r, "gpt-http").apply { isDaemon = true }
+    }
+
+    /** 统一网络池提交(带 release 守卫, 同 submitIo) */
+    private fun submitNet(requestId: String?, task: () -> Unit) {
+        try {
+            networkIo.execute { if (!released) runCatching { task() } }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            Logger.w(TAG, "网络池已关闭, 丢弃任务: ${e.message}")
+            if (requestId != null) runCatching { postError(requestId, "应用正在退出，请求已取消") }
+        }
+    }
+
     /**
      * 统一的 IO 线程池提交入口。
      * release() 里 fileIo.shutdown() 之后, 直接 fileIo.execute{} 会抛 RejectedExecutionException
@@ -73,7 +89,7 @@ class ImageBridge(
 
     @JavascriptInterface
     fun httpRequest(requestId: String, url: String, method: String, headersJson: String, bodyJson: String) {
-        thread(start = true, isDaemon = true) {
+        submitNet(requestId) {
             try {
                 Logger.i(TAG, "HTTP $method $url")
                 if (bodyJson.isNotEmpty() && bodyJson.length < 500) Logger.i(TAG, "BODY $bodyJson")
@@ -142,7 +158,7 @@ class ImageBridge(
     // multipartJson: {"fields": {k:v}, "files": [{name, filename, b64, mime}]}
     @JavascriptInterface
     fun httpRequestMultipart(requestId: String, url: String, method: String, headersJson: String, multipartJson: String) {
-        thread(start = true, isDaemon = true) {
+        submitNet(requestId) {
             try {
                 Logger.i(TAG, "HTTP(multipart) $method $url")
                 val client = getOkHttpClient()
@@ -491,6 +507,7 @@ class ImageBridge(
         // shutdown 而非 shutdownNow: 让已排队的落盘任务跑完(避免生成图不落盘)。
         // 不在主线程 awaitTermination —— onDestroy 阻塞会造成 ANR, 任务完成时 postResult 已被 released 丢弃。
         fileIo.shutdown()
+        networkIo.shutdown()
     }
 
     // ===== 异步落盘/读图桥 (大 base64/大文件走后台线程, 避免同步桥阻塞 JS 主线程) =====
