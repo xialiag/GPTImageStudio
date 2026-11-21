@@ -284,6 +284,9 @@ async function browserFetch(url, method, headers, body) {
 // 智能拼接 API URL：兼容 OpenAI(带 /v1) 与 DeepSeek(不带 /v1，且兼容 /v1)
 // 行为：baseUrl 已含 /v1 则不重复；否则统一补 /v1（DeepSeek 等兼容 OpenAI 的中转均接受 /v1）
 function apiUrl(baseUrl, path) {
+  // path 已是完整 URL(视频端点可由用户填绝对地址/任务返回绝对地址)时直接用,
+  // 否则会拼成 https://base/v1/https://other/... 必然失败
+  if (/^https?:\/\//i.test(path || '')) return path;
   const base = (baseUrl || '').replace(/\/+$/, '');
   let p = path.startsWith('/') ? path : '/' + path;
   const baseHasVer = /\/v\d+$/i.test(base) || /\/v\d+\//.test(base);
