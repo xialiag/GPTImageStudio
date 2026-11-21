@@ -31,15 +31,28 @@
     reader.readAsDataURL(file);
   }
 
+  // 批量上限: 每张图完整 base64 常驻内存(3MB 图 ≈ 4MB 字符串), 无上限一直加会 OOM
+  const BM_MAX_FILES = 20;
+  const BM_MAX_ONE_BYTES = 10 * 1024 * 1024;
+
   function addFiles(fileList) {
     const arr = Array.prototype.slice.call(fileList);
+    let rejected = 0, tooBig = 0, overflow = 0;
     arr.forEach(f => {
-      if (!f.type.startsWith('image/')) return;
+      if (!f.type.startsWith('image/')) { rejected++; return; }
+      if (f.size > BM_MAX_ONE_BYTES) { tooBig++; return; }
+      if (BM.files.length >= BM_MAX_FILES) { overflow++; return; }
       fileToB64(f, dataUrl => {
-        BM.files.push({ id: 'bm_' + (++BM._uid), name: f.name, b64: dataUrl.split(',')[1], thumb: dataUrl });
+        if (BM.files.length >= BM_MAX_FILES) return;   // 异步回调期间可能已被别的文件占满
+        // 不存完整 dataUrl 作 thumb: b64 已经存了一份, thumb 再存一份等于双倍内存
+        // (20 张 3MB 图 = 120MB), 缩略图在首次渲染时按需生成并缓存到 _thumb
+        BM.files.push({ id: 'bm_' + (++BM._uid), name: f.name, b64: dataUrl.split(',')[1], mime: f.type || 'image/png' });
         renderGrid();
       });
     });
+    if (rejected) showToast('跳过 ' + rejected + ' 个非图片文件', 'warn');
+    if (tooBig) showToast('跳过 ' + tooBig + ' 张超过 10MB 的图片', 'warn');
+    if (overflow) showToast('最多 ' + BM_MAX_FILES + ' 张，超出 ' + overflow + ' 张已跳过', 'warn');
   }
 
   function removeFile(id) {
@@ -214,13 +227,20 @@
       }
       cell.innerHTML = [
 '        <div class="bm-orig">',
-'          <img src="' + f.thumb + '" alt="' + escapeHtml(f.name) + '">',
+'          <img' + (f._thumb ? ' src="' + escapeHtml(f._thumb) + '"' : '') + ' alt="' + escapeHtml(f.name) + '">',
 '          <button class="bm-del" data-id="' + f.id + '" title="删除">✕</button>',
 '        </div>',
 '        <div class="bm-name">' + escapeHtml(f.name) + '</div>',
         resultHtml
       ].join('');
       grid.appendChild(cell);
+      // 惰性缩略图: 首次渲染时生成(<=200px), 之后命中 f._thumb 不再重算
+      if (!f._thumb) {
+        const im = cell.querySelector('.bm-orig img');
+        if (typeof makeRefThumb === 'function' && im) {
+          makeRefThumb(f.b64, f.mime, function (u) { f._thumb = u; if (im.isConnected) im.src = u; });
+        }
+      }
     });
 
     grid.querySelectorAll('.bm-del').forEach(b => b.addEventListener('click', () => removeFile(b.dataset.id)));
