@@ -1354,6 +1354,14 @@ function loadSettings() {
   } catch (e) { jsLog('W', 'History', '历史瘦身失败: ' + e.message); }
 
   restoreHistoryMode();
+  // 清理历史遗留的失效收藏(收藏的图/焚决已不存在时会一直占存储并在 UI 上显示空白收藏)
+  try {
+    const h = getHistory();
+    const tsSet = new Set(h.map(function (x) { return x.timestamp; }));
+    const before = state.favHistory.length;
+    state.favHistory = state.favHistory.filter(function (t) { return tsSet.has(t); });
+    if (state.favHistory.length !== before) safeSetItem('gpt_favHistory', JSON.stringify(state.favHistory));
+  } catch (e) {}
   // 恢复上次的任务类型(图像/视频): 不恢复的话重启后永远回到图像, 而视频参数却还是上次的
   const savedTaskType = localStorage.getItem('gpt_taskType');
   if (savedTaskType === 'video' || savedTaskType === 'image') {
@@ -4371,6 +4379,9 @@ function deleteHistoryByTs(ts) {
     });
   }
   history.splice(idx, 1);
+  // 同步清掉收藏里的这条(否则收藏列表永远指向已删记录, 且长期占用存储)
+  const fi = state.favHistory.indexOf(ts);
+  if (fi >= 0) { state.favHistory.splice(fi, 1); safeSetItem('gpt_favHistory', JSON.stringify(state.favHistory)); }
   safeSetItem('gpt_history', JSON.stringify(history));
   animateRemoveHistory(ts);
   vibrate(30);
@@ -4491,6 +4502,9 @@ function clearHistory() {
       });
     }
     localStorage.removeItem('gpt_history');
+    // 收藏的历史图也一并清空(否则收藏全是失效 ts)
+    state.favHistory = [];
+    safeSetItem('gpt_favHistory', '[]');
     loadHistory();
     showToast('历史已清空');
   });
@@ -5409,6 +5423,7 @@ function batchDeletePrompts() {
   if (removable.length === 0) { showToast('选中的均为内置焚决，需先添加副本', 'error'); return; }
   showConfirmDialog('删除焚决', '确定删除选中的 ' + removable.length + ' 条焚决？（内置焚决需先通过导入添加副本才能删除）', () => {
     state.customPrompts = state.customPrompts.filter(p => !removable.includes(p.id));
+    pruneFavPrompts(removable);
     state.selectedIds = [];
     safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
     renderPrompts();
@@ -5480,11 +5495,20 @@ function addPrompt() {
 }
 
 // 删除自定义焚决
+/** 删除焚决时同步清理收藏里的残留 id(否则收藏列表一直指向不存在的焚决, 且长期占用存储) */
+function pruneFavPrompts(removedIds) {
+  const set = new Set(removedIds);
+  const before = state.favPrompts.length;
+  state.favPrompts = state.favPrompts.filter(function (fid) { return !set.has(fid); });
+  if (state.favPrompts.length !== before) safeSetItem('gpt_favPrompts', JSON.stringify(state.favPrompts));
+}
+
 function deletePrompt(id) {
   const p = state.customPrompts.find(x => x.id === id);
   if (!p) return;
   showConfirmDialog('删除焚决', '确定删除「' + p.name + '」？', () => {
     state.customPrompts = state.customPrompts.filter(x => x.id !== id);
+    pruneFavPrompts([id]);
     safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
     renderPrompts();
     showToast('焚决已删除');
