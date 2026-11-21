@@ -895,3 +895,8 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 /* 单工作区: 栏更紧凑(降低 34px 常驻带来的首屏挤压) */
 .ws-bar-single { height: 30px; padding: 0 8px; border-bottom-color: transparent; }
 .ws-bar-single .ws-tab { padding: 2px 8px; opacity: .75; }
+
+/* 生成中切到其它页面: 吸底条只保留进度+取消, 隐藏生成按钮, 不占太多空间 */
+.action-dock.dock-busy { padding: 6px 12px; background: var(--bg-surface); }
+.action-dock.dock-busy .gen-status { margin-bottom: 0; }
+.action-dock.dock-busy .btn-generate { display: none; }

@@ -1479,9 +1479,14 @@ function switchTab(page) {
   const btn = document.querySelector(`.nav-btn[data-page="${page}"]`);
   if (target) target.classList.add('active');
   if (btn) btn.classList.add('active');
-  // 生成按钮只属于生成页: 切到历史/焚决/设置时隐藏吸底条(参考图历史页也属于生成流程, 同样隐藏)
+  // 生成按钮只属于生成页; 但生成进行中必须在任何页面都能看到「取消」,
+  // 否则用户切到历史页后就无法中断正在跑的请求(可能持续数分钟并计费)
   const dock = document.getElementById('actionDock');
-  if (dock) dock.classList.toggle('show', page === 'generate');
+  if (dock) {
+    const busy = !!state.generating;
+    dock.classList.toggle('show', page === 'generate' || busy);
+    dock.classList.toggle('dock-busy', busy && page !== 'generate');
+  }
   // 切页时关闭模型抽屉(否则会浮在新页面上)
   if (typeof closeModelSheet === 'function') closeModelSheet();
   // 参考图历史页归属"历史"tab(底部高亮 history)
@@ -1768,7 +1773,7 @@ function renderPromptHistory() {
       ? '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>'
       : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
     div.innerHTML = '<span class="phi-text">' + escapeHtml(p.length > 40 ? p.slice(0, 40) + '...' : p) + '</span>'
-      + '<span class="phi-fav ' + (isFav ? 'faved' : '') + '" data-p="' + escapeHtml(p) + '">' + favIcon + '</span>';
+      + '<span class="phi-fav ' + (isFav ? 'faved' : '') + '">' + favIcon + '</span>';
     div.title = p;
     div.onclick = function(e) {
       if (e.target.closest('.phi-fav')) return;
@@ -2712,6 +2717,7 @@ async function generate() {
     btn.disabled = false;
     restoreGenerateBtnLabel();
     status.classList.add('hidden');
+    syncDockVisibility();
   }
 }
 
@@ -2756,6 +2762,7 @@ async function generateBatch(prompt) {
     btn.disabled = false;
     restoreGenerateBtnLabel();
     status.classList.add('hidden');
+    syncDockVisibility();
     loadHistory();
   }
 }
@@ -3402,6 +3409,16 @@ function updateTaskStatus(text, type) {
 }
 
 
+/** 同步吸底条的显示状态(生成中跨页可见; 空闲时仅生成页可见) */
+function syncDockVisibility() {
+  const dock = document.getElementById('actionDock');
+  if (!dock) return;
+  const onGenerate = !!document.querySelector('.tab-page.active#page-generate');
+  const busy = !!state.generating;
+  dock.classList.toggle('show', onGenerate || busy);
+  dock.classList.toggle('dock-busy', busy && !onGenerate);
+}
+
 /** 生成按钮空闲态文案: 必须跟随任务类型, 否则视频模式生成完会错显示"开始生成" */
 function restoreGenerateBtnLabel() {
   const sp = document.querySelector('#generateBtn span');
@@ -3423,6 +3440,7 @@ function cancelGeneration() {
   const st = document.getElementById('genStatus');
   if (st) st.classList.add('hidden');
   updateTaskStatus('已取消', 'idle');
+  syncDockVisibility();
   showToast('已取消');
 }
 
