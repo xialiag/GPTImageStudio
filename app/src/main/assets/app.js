@@ -1196,12 +1196,15 @@ function renderProfileList() {
   state.profiles.forEach(function(p, i) {
     const div = document.createElement('div');
     div.className = 'profile-item' + (i === state.activeProfile ? ' active' : '');
-    div.innerHTML = '<span class="profile-name" onclick="switchProfile(' + i + ')">' + escapeHtml(p.name) + '</span>'
+    div.innerHTML = '<span class="profile-name">' + escapeHtml(p.name) + '</span>'
       + '<span class="profile-url">' + escapeHtml(p.baseUrl) + '</span>'
       + '<div class="profile-actions">'
-      + '<button class="icon-btn-sm" onclick="renameProfile(' + i + ')" title="重命名"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>'
-      + '<button class="icon-btn-sm" onclick="deleteProfile(' + i + ')" title="删除" style="color:var(--error)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>'
+      + '<button class="icon-btn-sm" onclick="event.stopPropagation();renameProfile(' + i + ')" title="重命名"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>'
+      + '<button class="icon-btn-sm" onclick="event.stopPropagation();deleteProfile(' + i + ')" title="删除" style="color:var(--error)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>'
       + '</div>';
+    // 整行可切换: 样式上早就是 cursor:pointer + hover 高亮, 但只有名字绑了 onclick,
+    // 点 URL/空白处无反应(误导)。操作按钮已 stopPropagation。
+    if (i !== state.activeProfile) div.onclick = function () { switchProfile(i); };
     c.appendChild(div);
   });
 }
@@ -3457,6 +3460,30 @@ function resultAction(el, action) {
   }
 }
 
+/** 点击结果图 → 打开预览(结果区 img 有 cursor:pointer 但此前没有任何点击行为) */
+function bindResultItemClick(div, idx) {
+  div.onclick = function (e) {
+    // 操作按钮/勾选/视频控件各自有行为, 不拦截
+    if (e.target.closest('button, .refine-check, video')) return;
+    const img = _resultImages[idx];
+    if (!img) return;
+    // openPreview 本身已按 kind 切图片/视频, 这里不用重复分支
+    const src = img.b64 ? ('data:image/' + (img.format || state.format) + ';base64,' + img.b64) : img.url;
+    openPreview(itemForPreview(idx), src);
+  };
+}
+
+/** 把 _resultImages[idx] 包成 openPreview 期望的历史项形状 */
+function itemForPreview(idx) {
+  const img = _resultImages[idx] || {};
+  return {
+    timestamp: Date.now(), prompt: img.prompt || state.lastGeneratePrompt || '',
+    kind: img.kind || 'image', isEdit: !!img.isEdit,
+    url: img.url, savedPath: img.savedPath, b64: img.b64, format: img.format,
+    revisedPrompt: img.revised_prompt, refSavedPath: img.refSavedPath || state.lastEditRefSavedPath,
+  };
+}
+
 function resultItemHTML(img, isEdit, idx) {
   const isVideo = img.kind === 'video';
   const src = isVideo ? img.url : (img.b64 ? `data:image/${state.format};base64,${img.b64}` : img.url);
@@ -3520,6 +3547,7 @@ function appendResultImage(img, isEdit) {
   const div = document.createElement('div');
   div.className = 'result-item' + (isSel ? ' refine-selected' : '');
   div.innerHTML = resultItemHTML(img, isEdit, idx);
+  bindResultItemClick(div, idx);
   grid.appendChild(div);
   // 图生图结果区加 tool bar(勾选完善/原图对比)
   if (isEdit) ensureResultToolbar();
@@ -3553,6 +3581,7 @@ function displayResults(images, isEdit) {
     const div = document.createElement('div');
     div.className = 'result-item' + (isSel ? ' refine-selected' : '');
     div.innerHTML = resultItemHTML(img, isEdit, idx);
+    bindResultItemClick(div, idx);
 
     grid.appendChild(div);
   });
