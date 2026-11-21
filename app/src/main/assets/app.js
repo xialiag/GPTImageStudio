@@ -2068,15 +2068,26 @@ function handleFileSelect(e) {
 // 添加一张参考图 (b64 不带前缀)
 async function addRefImage(b64, name, mime) {
   if (!b64) return;
+  const MAX_REF = 6;   // 图生视频只用第 1/2 张, 图生图模型通常也吃不下更多; 给了上限避免误传几十张
+  if (state.references.length >= MAX_REF) {
+    showToast('最多支持 ' + MAX_REF + ' 张参考图，已忽略「' + (name || '新图片') + '」', 'warn');
+    return;
+  }
   state.references.push({ b64, name: name || ('ref_' + state.references.length + '.png'), mime: mime || 'image/png' });
   state.refImageB64 = state.references[0].b64;
   state.refImageName = state.references[0].name;
   renderRefList();
+  // 视频模式只认第 1(首帧)/第 2(尾帧)张, 多传的要明确告知, 否则用户以为都生效了
+  if (state.taskType === 'video' && state.references.length > 2) {
+    showToast('图生视频只使用前 2 张参考图（首帧/尾帧），其余 ' + (state.references.length - 2) + ' 张会被忽略', 'warn');
+  }
   // 落盘参考图到私有目录 + 记录到参考图历史(供历史页管理/对比原图用)
   // 走异步桥: 同步版在 JS 主线程做 base64 解码 + 写盘, 3MB 图会卡 200-500ms
   if (hasNativeBridge() && NativeBridge.saveToPrivateDirAsync) {
     try {
-      const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.png';
+      // 扩展名跟随真实 mime: 一律 .png 会让 JPEG/WebP 参考图的扩展名与内容不符
+      const ext = mime === 'image/jpeg' ? 'jpg' : (mime === 'image/webp' ? 'webp' : (mime === 'image/gif' ? 'gif' : 'png'));
+      const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' + ext;
       const saved = await bridgeInvoke('saveToPrivateDirAsync', b64, refName).catch(() => '');
       if (saved) {
         let rh = [];
@@ -4013,24 +4024,34 @@ async function reuseHistoryItem(ts) {
   if (item.quality) state.quality = item.quality;
   if (item.format) state.format = item.format;
   if (item.n) state.n = item.n;
-  if (item.model) state.model = item.model;
   state.seed = item.seed || '';
   state.negativePrompt = item.negativePrompt || '';
   state.style = item.style || '';
-  // 参考图(图生图时记录 refSavedPath)
+  // 视频记录必须先把任务类型切到 video, 否则下面的模型回落会把它换成图像模型
+  const wantTask = item.kind === 'video' ? 'video' : 'image';
+  if (wantTask !== state.taskType) setTaskType(wantTask, false);
+  if (item.model) state.model = item.model;
+  // 模型不在当前分类列表里(中转已下架等) → 回落, 避免发给上游报错
+  const usable = state.taskType === 'video' ? state.videoModels : state.imageModels;
+  if (usable.length && !usable.includes(state.model)) state.model = usable[0];
+  // 参考图(图生图时记录 refSavedPath); mime 从 data URL 头解析, 不再一律当 png
   const newRefs = [];
   if (item.refSavedPath) {
     const dataUrl = await cachedReadFile(item.refSavedPath);
     if (dataUrl) {
-      const b64 = dataUrl.split(',')[1] || dataUrl;
-      newRefs.push({ b64: b64, name: 'ref.png', mime: 'image/png' });
+      const m = /^data:([^;]+);base64,(.*)$/.exec(dataUrl);
+      newRefs.push(m ? { b64: m[2], name: 'ref.' + (m[1] === 'image/jpeg' ? 'jpg' : 'png'), mime: m[1] }
+                     : { b64: dataUrl.split(',')[1] || dataUrl, name: 'ref.png', mime: 'image/png' });
     }
   }
   state.references = newRefs;
   state.refImageB64 = state.references.length ? state.references[0].b64 : null;
   state.refImageName = state.references.length ? state.references[0].name : null;
+  state.maskB64 = null;   // 蒙版不随历史复用
   renderRefList();
   syncParamControls();
+  syncCustomSelect('csModel', 'model', state.model);
+  applyModelCapabilities();
   switchTab('generate');
   showToast('已复用该记录到生成页');
 }
