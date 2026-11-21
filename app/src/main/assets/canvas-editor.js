@@ -712,7 +712,9 @@
     S.annotations = S.annotations
       .map(a => mapAnnotation(a, p => ({ x: p.x - offX, y: p.y - offY })))
       .filter(a => a);
-    S.mask = makeMaskCanvas();
+    transformMask(r.w, r.h, function (c, nw, nh, old) {
+      c.drawImage(old, offX, offY, nw, nh, 0, 0, nw, nh);
+    });
     S.cropActive = false;
     hideCropUI();
     fitView();
@@ -734,7 +736,10 @@
     S.annotations = S.annotations
       .map(a => mapAnnotation(a, p => ({ x: H - 1 - p.y, y: p.x })))
       .filter(a => a);
-    S.mask = makeMaskCanvas();
+    // 蒙版同样旋转(否则用户画好的局部区域被清空)
+    transformMask(H, W, function (c, nw, nh, old) {
+      c.translate(nw, 0); c.rotate(Math.PI / 2); c.drawImage(old, 0, 0);
+    });
     fitView();
     render();
   }
@@ -758,7 +763,11 @@
     S.annotations = S.annotations
       .map(a => mapAnnotation(a, p => axis === 'h' ? { x: W - 1 - p.x, y: p.y } : { x: p.x, y: H - 1 - p.y }))
       .filter(a => a);
-    S.mask = makeMaskCanvas();
+    transformMask(W, H, function (c, nw, nh, old) {
+      if (axis === 'h') { c.translate(nw, 0); c.scale(-1, 1); }
+      else { c.translate(0, nh); c.scale(1, -1); }
+      c.drawImage(old, 0, 0);
+    });
     fitView();
     render();
   }
@@ -919,6 +928,33 @@
         ctx.fillText(a.text, a.x, a.y);
       }
     }
+  }
+
+  /**
+   * 蒙版跟随 base 做几何变换。原实现在旋转/翻转/裁剪时直接 makeMaskCanvas() 清空蒙版,
+   * 用户辛苦画好的局部编辑区域会静默丢失。
+   * draw(nctx, W, H) 里做与 base 相同的变换, 然后 drawImage 旧 mask。
+   */
+  function transformMask(newW, newH, draw) {
+    const old = S.mask;
+    const nm = document.createElement('canvas');
+    nm.width = newW;
+    nm.height = newH;
+    const nctx = nm.getContext('2d');
+    if (old && old.width && old.height) {
+      draw(nctx, newW, newH, old);
+      // 蒙版是纯色标记, 变换后统一压成不透明红, 避免插值产生半透明脏边
+      try {
+        const id = nctx.getImageData(0, 0, newW, newH);
+        const d = id.data;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] > 20) { d[i] = 255; d[i + 1] = 40; d[i + 2] = 40; d[i + 3] = 255; }
+          else { d[i + 3] = 0; }
+        }
+        nctx.putImageData(id, 0, 0);
+      } catch (e) {}
+    }
+    S.mask = nm;
   }
 
   function makeMaskCanvas() {
