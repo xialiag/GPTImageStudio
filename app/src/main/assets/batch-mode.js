@@ -295,17 +295,20 @@
   // 且 state 是 app.js 的 const，不挂 window —— 旧的 `window.state ? ...` 判定恒假，导致每张都用同一张图。
   function applyRefImage(f) {
     if (typeof state === 'undefined') return null;
-    const prevRefs = state.references;
+    // 三个字段一起快照: 只还原 references 而把 refImageB64 置 null, 会让批处理前用户已选的
+    // 参考图"消失"(下次点生成报「请先选择参考图」), 这是真实踩到过的问题
+    const snapshot = { refs: state.references, b64: state.refImageB64, name: state.refImageName };
     state.references = [{ b64: f.b64, name: f.name, mime: f.mime || 'image/png' }];
     state.refImageB64 = f.b64;
     state.refImageName = f.name;
-    return prevRefs;
+    return snapshot;
   }
-  function restoreRefImage(prevRefs) {
+  function restoreRefImage(snapshot) {
     if (typeof state === 'undefined') return;
-    if (prevRefs) state.references = prevRefs;
-    state.refImageB64 = null;
-    state.refImageName = null;
+    if (!snapshot) return;
+    state.references = snapshot.refs;
+    state.refImageB64 = snapshot.b64;
+    state.refImageName = snapshot.name;
   }
 
   // ===== 生成 =====
