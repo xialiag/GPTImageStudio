@@ -8,7 +8,9 @@ const state = {
   profiles: [],
   activeProfile: 0,
   // 便捷访问（指向当前 profile）
-  get baseUrl() { return this.profiles[this.activeProfile]?.baseUrl || 'https://api.openai.com'; },
+  // 注意: 不能用 || 兜底 —— 空字符串是用户「清空」的显式表达, 用 || 会静默回退到官方地址,
+  // 导致请求打到 api.openai.com(把 key 发给官方端点)。只在字段不存在时才用默认值。
+  get baseUrl() { const v = this.profiles[this.activeProfile]?.baseUrl; return v == null ? 'https://api.openai.com' : v; },
   get apiKey() { return this.profiles[this.activeProfile]?.apiKey || ''; },
   get model() { return this.profiles[this.activeProfile]?.model || 'gpt-image-1'; },
   get apiMode() { return this.profiles[this.activeProfile]?.apiMode || 'responses'; },
@@ -17,11 +19,11 @@ const state = {
   set model(v) { if (this.profiles[this.activeProfile]) this.profiles[this.activeProfile].model = v; },
   set apiMode(v) { if (this.profiles[this.activeProfile]) this.profiles[this.activeProfile].apiMode = v; },
   // LLM (焚决生成) 独立配置 — 永远不复用图像生成的 API
-  get llmBaseUrl() { return this.profiles[this.activeProfile]?.llmBaseUrl || 'https://api.deepseek.com'; },
+  get llmBaseUrl() { const v = this.profiles[this.activeProfile]?.llmBaseUrl; return v == null ? 'https://api.deepseek.com' : v; },
   get llmApiKey() { return this.profiles[this.activeProfile]?.llmApiKey || ''; },
   get llmModel() { return this.profiles[this.activeProfile]?.llmModel || 'deepseek-chat'; },
   // 视觉模型 (图片反推提示词) — 独立配置，不复用 LLM
-  get visionBaseUrl() { return this.profiles[this.activeProfile]?.visionBaseUrl || 'https://api.deepseek.com'; },
+  get visionBaseUrl() { const v = this.profiles[this.activeProfile]?.visionBaseUrl; return v == null ? 'https://api.deepseek.com' : v; },
   get visionApiKey() { return this.profiles[this.activeProfile]?.visionApiKey || ''; },
   get visionModel() { return this.profiles[this.activeProfile]?.visionModel || ''; },
   set llmBaseUrl(v) { if (this.profiles[this.activeProfile]) this.profiles[this.activeProfile].llmBaseUrl = v; },
@@ -1503,6 +1505,8 @@ async function testConnection() {
 
   try {
     saveSettings();
+    if (!state.baseUrl) { result.textContent = '请先填写 Base URL'; result.className = 'test-result fail'; result.classList.remove('hidden'); return; }
+    if (!state.apiKey) { result.textContent = '请先填写 API Key'; result.className = 'test-result fail'; result.classList.remove('hidden'); return; }
     const resp = await apiRequest(apiUrl(state.baseUrl, '/models'), 'GET', {
       'Authorization': `Bearer ${state.apiKey}`,
     });
