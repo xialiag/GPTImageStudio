@@ -1158,6 +1158,8 @@ function resetSessionImages() {
 }
 
 function switchProfile(idx) {
+  // 防御: 传进来的索引可能已被删除/越界, 否则下面 state.profiles[idx].name 会抛 TypeError 中断切换
+  if (!state.profiles[idx]) return;
   state.activeProfile = idx;
   saveProfiles();
   loadSettings();
@@ -1183,6 +1185,7 @@ function addProfile() {
 
 function deleteProfile(idx) {
   if (state.profiles.length <= 1) { showToast('至少保留一个配置', 'error'); return; }
+  const activeBefore = state.activeProfile;
   showConfirmDialog('删除配置', '确定删除配置 "' + state.profiles[idx].name + '"？此操作不可撤销。', () => {
     state.profiles.splice(idx, 1);
     // 索引修正: 删掉的在当前激活之前 → 激活索引要 -1(否则会指向错误的配置);
@@ -1194,6 +1197,11 @@ function deleteProfile(idx) {
     loadSettings();
     renderProfileList();
     updateApiStatus();
+    // 删掉的是当前激活时, 语义等同切换配置: 上一个配置的会话图/模型列表不能继续用
+    if (idx === activeBefore) {
+      resetSessionImages();
+      loadImageModels();
+    }
   });
 }
 
@@ -5113,6 +5121,10 @@ const PROMPT_CATEGORIES = [
   { key: 'convert', label: '图生图转换' },
 ];
 
+/** 焚决 id 会拼进 onclick="xxx('${id}')" 内联事件: 只允许安全字符, 否则 ' " ) ; 可注入任意脚本 */
+const SAFE_PROMPT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+function safePromptId(v) { return typeof v === 'string' && SAFE_PROMPT_ID.test(v); }
+
 function getAllPresets() {
   return state.presetPrompts;
 }
@@ -5128,7 +5140,9 @@ function loadPresetPrompts() {
     if (typeof NativeBridge !== 'undefined' && NativeBridge.loadFenjuePresets) {
       const raw = NativeBridge.loadFenjuePresets();
       const data = JSON.parse(raw || '[]');
-      state.presetPrompts = Array.isArray(data) ? data : [];
+      state.presetPrompts = Array.isArray(data) ? data.filter(function (x) {
+        return x && safePromptId(x.id) && x.name && x.prompt;
+      }) : [];
     } else {
       state.presetPrompts = [];
     }
@@ -5141,7 +5155,14 @@ function loadPresetPrompts() {
 function initPrompts() {
   // 焚决数据在首次进入焚决页时才加载(见 renderPrompts)
   try {
-    state.customPrompts = JSON.parse(localStorage.getItem('gpt_customPrompts') || '[]');
+    const raw = JSON.parse(localStorage.getItem('gpt_customPrompts') || '[]');
+    // 清洗历史遗留的非法 id(旧版本导入未校验, 脏 id 会注入内联 onclick): 不合法则补一个新 id
+    state.customPrompts = (Array.isArray(raw) ? raw : []).filter(function (x) {
+      return x && x.name && x.prompt;
+    }).map(function (x) {
+      if (!safePromptId(x.id)) x.id = 'c-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+      return x;
+    });
   } catch { state.customPrompts = []; }
   state.promptCat = localStorage.getItem('gpt_promptCat') || 'all';
   state.promptLibView = localStorage.getItem('gpt_promptLibView') || 'preset';
@@ -5844,11 +5865,17 @@ function importPrompts() {
       try {
         const data = JSON.parse(ev.target.result);
         if (!Array.isArray(data)) throw new Error('格式错误');
-        const imported = data.filter(x => x && x.name && x.prompt).map(x => ({
-          id: x.id || 'c-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
-          name: x.name, category: x.category || 'reality',
-          prompt: x.prompt, tags: x.tags || [], builtin: false,
-        }));
+        // id 会拼进 onclick="xxx('${id}')" 的内联事件, 导入文件的 id 必须做白名单校验,
+        // 否则 id 里塞 ' " ) ; 等字符即可在页面里执行任意脚本
+        const imported = data.filter(x => x && x.name && x.prompt).map(function (x) {
+          return {
+            id: safePromptId(x.id) ? x.id : 'c-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+            name: String(x.name), category: String(x.category || 'reality'),
+            prompt: String(x.prompt),
+            tags: Array.isArray(x.tags) ? x.tags.map(String) : [],
+            builtin: false,
+          };
+        });
         // 去重(同一份文件重复导入会翻倍) + 上限(焚决库过大同样会撑爆 localStorage)
         const existSig = new Set(state.customPrompts.map(x => (x.name || '') + '\u0001' + (x.prompt || '')));
         const fresh = imported.filter(x => !existSig.has(x.name + '\u0001' + x.prompt));
