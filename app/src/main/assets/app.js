@@ -2120,29 +2120,38 @@ async function addRefImage(b64, name, mime) {
     showToast('图生视频只使用前 2 张参考图（首帧/尾帧），其余 ' + (state.references.length - 2) + ' 张会被忽略', 'warn');
   }
   // 落盘参考图到私有目录 + 记录到参考图历史(供历史页管理/对比原图用)
-  // 走异步桥: 同步版在 JS 主线程做 base64 解码 + 写盘, 3MB 图会卡 200-500ms
-  if (hasNativeBridge() && NativeBridge.saveToPrivateDirAsync) {
-    try {
-      // 扩展名跟随真实 mime: 一律 .png 会让 JPEG/WebP 参考图的扩展名与内容不符
-      const ext = mime === 'image/jpeg' ? 'jpg' : (mime === 'image/webp' ? 'webp' : (mime === 'image/gif' ? 'gif' : 'png'));
-      const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' + ext;
-      const saved = await bridgeInvoke('saveToPrivateDirAsync', b64, refName).catch(() => '');
-      if (saved) {
-        let rh = [];
-        try { rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]'); } catch (e) {}
-        // 同张参考图(按内容指纹)去重: 重复则更新 time 移到最前, 不重复落盘/记录
-        const hash = simpleHash(b64);
-        const dup = rh.findIndex(function(x) { return x.hash === hash; });
-        if (dup >= 0) {
-          // 删除旧文件
-          if (rh[dup].savedPath && NativeBridge.deleteSavedFile) { try { NativeBridge.deleteSavedFile(rh[dup].savedPath); } catch (e) {} }
-          rh.splice(dup, 1);
-        }
-        rh.unshift({ savedPath: saved, name: name || '参考图', mime: mime || 'image/png', ts: Date.now(), hash: hash });
-        safeSetItem('gpt_refHistory', JSON.stringify(rh));
-      }
-    } catch (e) {}
-  }
+  await saveRefToHistoryAndDisk(b64, name, mime);
+}
+
+/** 把参考图落盘到私有目录并记入参考图历史(异步桥: 同步版会卡 JS 线程)。
+ *  addRefImage 与画板导出共用。 */
+async function saveRefToHistoryAndDisk(b64, name, mime) {
+  if (!b64 || !hasNativeBridge() || !NativeBridge.saveToPrivateDirAsync) return;
+  try {
+    // 扩展名跟随真实 mime: 一律 .png 会让 JPEG/WebP 参考图的扩展名与内容不符
+    const ext = mime === 'image/jpeg' ? 'jpg' : (mime === 'image/webp' ? 'webp' : (mime === 'image/gif' ? 'gif' : 'png'));
+    const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' + ext;
+    const saved = await bridgeInvoke('saveToPrivateDirAsync', b64, refName).catch(() => '');
+    if (!saved) return;
+    let rh = [];
+    try { rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]'); } catch (e) {}
+    // 同张参考图(按内容指纹)去重: 重复则删除旧文件并移到最前, 不重复落盘
+    const hash = simpleHash(b64);
+    const dup = rh.findIndex(function (x) { return x.hash === hash; });
+    if (dup >= 0) {
+      const old = rh[dup];
+      if (old && old.savedPath && NativeBridge.deleteSavedFile) { try { NativeBridge.deleteSavedFile(old.savedPath); } catch (e) {} }
+      rh.splice(dup, 1);
+    }
+    rh.unshift({ savedPath: saved, name: name || '参考图', mime: mime || 'image/png', ts: Date.now(), hash: hash });
+    // 参考图历史上限(默认 60 张): 超出删除最旧的文件, 避免无限堆积占空间
+    const MAX_REF_HIST = 60;
+    while (rh.length > MAX_REF_HIST) {
+      const drop = rh.pop();
+      if (drop && drop.savedPath && NativeBridge.deleteSavedFile) { try { NativeBridge.deleteSavedFile(drop.savedPath); } catch (e) {} }
+    }
+    safeSetItem('gpt_refHistory', JSON.stringify(rh));
+  } catch (e) { jsLog('W', 'Ref', '参考图落盘失败: ' + e.message); }
 }
 
 // 简单内容指纹(参考图去重)
@@ -3578,12 +3587,18 @@ function openEditor(btnOrSrc, prompt) {
 
 // 画板编辑结果 → 覆盖参考图 + 覆盖提示词, 回生成页
 function applyEditedImageToGenerate(rawB64, maskB64, prompt) {
-  const raw = rawB64.split(',')[1] || rawB64;
+  const raw = (rawB64 || '').split(',')[1] || rawB64;
+  if (!raw) { showToast('画板导出失败，未改动参考图', 'error'); return; }
   // 蒙版(若有)存起来, 生成时传给模型做局部编辑
   state.maskB64 = maskB64 ? (maskB64.split(',')[1] || maskB64) : null;
-  // 覆盖参考图: 清空后只保留编辑后的图(画布导出恒为 PNG)
-  state.references = [];
-  addRefImage(raw, 'edited.png', 'image/png').catch(function(e){ jsLog('W','Ref','编辑图落盘失败: '+e.message); });
+  // 覆盖参考图: 先清空再直接写入(不走 addRefImage 的数量上限判断,
+  // 否则上限已满时它 return, 而 references 已被清空 → 用户编辑完反而丢了参考图)
+  state.references = [{ b64: raw, name: 'edited.png', mime: 'image/png' }];
+  state.refImageB64 = raw;
+  state.refImageName = 'edited.png';
+  renderRefList();
+  // 落盘 + 记入参考图历史(异步, 失败不影响本次编辑结果)
+  saveRefToHistoryAndDisk(raw, 'edited.png', 'image/png');
   // 覆盖提示词
   if (typeof prompt === 'string' && prompt) {
     const promptInput = document.getElementById('promptInput');
@@ -3974,10 +3989,10 @@ function renderRefHistory() {
     const paint = function(src) {
       if (!div.isConnected) return;
       div.innerHTML = (src ? '<img src="' + src + '" alt="参考图">' : '<div class="ref-history-placeholder">无图</div>')
-        + '<span class="hi-del" onclick="deleteRefHistoryItem(' + i + ')">✕</span>';
+        + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
     };
     div.innerHTML = '<div class="ref-history-placeholder">加载中…</div>'
-      + '<span class="hi-del" onclick="deleteRefHistoryItem(' + i + ')">✕</span>';
+      + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
     grid.appendChild(div);
     if (!path) { paint(''); return; }
     if (hasNativeBridge() && NativeBridge.readSavedFileAsync) {
