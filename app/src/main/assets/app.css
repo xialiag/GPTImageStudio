@@ -913,3 +913,8 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 
 /* A/B 对比: 已选为 A 的卡片描边高亮 */
 .history-item.compare-a { border-color: var(--accent) !important; box-shadow: 0 0 0 2px var(--accent-soft); }
+
+/* 配置项: API Key 已配置/缺失标识 */
+.profile-key-ok { flex: 0 0 auto; color: var(--success); font-size: 10px; }
+.profile-key-missing { flex: 0 0 auto; color: var(--error); font-weight: 700; font-size: 11px;
+  width: 12px; text-align: center; }
