@@ -202,12 +202,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openImagePicker() {
+        // UI 文案写的是"支持多图", 但 ACTION_PICK 默认只回单张 → 必须显式要求多选
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }
+            Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                type = "image/*"
+                putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 8)   // PhotoPicker 多选上限
+            }
         } else {
             @Suppress("DEPRECATION")
-            Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
+            Intent(Intent.ACTION_GET_CONTENT).apply {
                 type = "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)     // 旧系统走 GET_CONTENT 才支持多选
             }
         }
         try {

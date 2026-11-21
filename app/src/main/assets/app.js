@@ -169,10 +169,13 @@ window._nativeBridge = {
   },
 
   openPicker() {
-    // Triggered by native; handled by browser file input fallback
+    // 完整链路: pickImage() → NativeBridge.openImagePicker()(只回调本函数) →
+    //   这里 input.click() → WebChromeClient.onShowFileChooser → MainActivity.openImagePicker()(真正弹系统选择器)
+    // 所以这里必须 click, 不能提前 return, 否则永远弹不出选择器。
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
+    input.multiple = true;      // 与 UI 文案"支持多图"一致
     input.onchange = (e) => handleFileSelect(e);
     input.click();
   },
@@ -5422,10 +5425,22 @@ function importPrompts() {
           name: x.name, category: x.category || 'reality',
           prompt: x.prompt, tags: x.tags || [], builtin: false,
         }));
-        state.customPrompts = state.customPrompts.concat(imported);
-        safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+        // 去重(同一份文件重复导入会翻倍) + 上限(焚决库过大同样会撑爆 localStorage)
+        const existSig = new Set(state.customPrompts.map(x => (x.name || '') + '\u0001' + (x.prompt || '')));
+        const fresh = imported.filter(x => !existSig.has(x.name + '\u0001' + x.prompt));
+        const MAX_PROMPTS = 800;
+        let merged = state.customPrompts.concat(fresh);
+        let dropped = 0;
+        if (merged.length > MAX_PROMPTS) { dropped = merged.length - MAX_PROMPTS; merged = merged.slice(0, MAX_PROMPTS); }
+        state.customPrompts = merged;
+        if (!safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts))) {
+          showToast('导入失败：存储空间不足', 'error');
+          return;
+        }
         renderPrompts();
-        showToast('已导入 ' + imported.length + ' 条焚决');
+        showToast('已导入 ' + fresh.length + ' 条焚决' +
+          (imported.length - fresh.length > 0 ? '（' + (imported.length - fresh.length) + ' 条重复已跳过）' : '') +
+          (dropped > 0 ? '（超出上限 ' + dropped + ' 条已丢弃）' : ''));
       } catch (err) {
         showToast('导入失败: ' + err.message, 'error');
       }
