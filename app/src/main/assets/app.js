@@ -3951,12 +3951,31 @@ function loadHistory() {
       <button class="hi-fav ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();toggleFavHistory(${favKey})" title="收藏">${favIcon}</button>
       <button class="hi-reuse" onclick="event.stopPropagation();reuseHistoryItem(${item.timestamp})" title="填入提示词/参考图/参数到生成页">填入</button>
       <button class="hi-del" onclick="event.stopPropagation();confirmDeleteHistory(${item.timestamp})">✕</button>`;
-    div.onclick = (e) => {
-      // 用当前 img 的实际 src(异步读图完成后的), 避免闭包捕获到初始空值导致预览空白
+    // 触屏没有 Shift 键: 用长按(600ms)进入"A/B 左右对比", 单击仍是预览。
+    // 原实现只认 e.shiftKey → 手机上该功能完全不可用。
+    let _lpTimer = null, _lpFired = false;
+    const curSrcOf = () => {
       const im = div.querySelector('img');
-      const curSrc = im ? im.src : src;
-      if (e.shiftKey) { openHistoryCompare(item, curSrc); return; }
-      openPreview(item, curSrc);
+      return im ? im.src : src;
+    };
+    div.addEventListener('touchstart', function () {
+      _lpFired = false;
+      _lpTimer = setTimeout(function () {
+        _lpFired = true;
+        vibrate(15);
+        openHistoryCompare(item, curSrcOf());
+      }, 600);
+    }, { passive: true });
+    const cancelLongPress = function () { if (_lpTimer) { clearTimeout(_lpTimer); _lpTimer = null; } };
+    div.addEventListener('touchend', cancelLongPress);
+    div.addEventListener('touchmove', cancelLongPress);
+    div.addEventListener('touchcancel', cancelLongPress);
+    // 右键(桌面)也走对比
+    div.addEventListener('contextmenu', function (e) { e.preventDefault(); openHistoryCompare(item, curSrcOf()); });
+    div.onclick = (e) => {
+      if (_lpFired) { _lpFired = false; return; }   // 长按已处理, 别再弹预览
+      if (e.shiftKey) { openHistoryCompare(item, curSrcOf()); return; }
+      openPreview(item, curSrcOf());
     };
     grid.appendChild(div);
     // 落盘历史图(无 b64 缺省内存): 缓存读文件填充
@@ -4230,7 +4249,7 @@ function openHistoryCompare(item, src) {
   // 无基准 A 时，设当前图为 A（高亮提示下一张作 B）
   if (!state.historyCompareA) {
     state.historyCompareA = { item, src };
-    showToast('已选 A，Shift+点击另一张图对比');
+    showToast('已选 A，再长按另一张图进行对比');
     return;
   }
   // 有基准 A → 当前图为 B，打开对比
