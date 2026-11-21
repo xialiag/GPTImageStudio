@@ -2567,7 +2567,8 @@ function selectedResultSrcs() {
     if (typeof k === 'number') {
       const img = _resultImages[k];
       if (!img) return null;
-      return img.b64 ? ('data:image/' + (img.format || state.format) + ';base64,' + img.b64) : img.url;
+      const _im = (img.mime || ('image/' + (img.format || state.format)));
+    return img.b64 ? ('data:' + _im + ';base64,' + img.b64) : img.url;
     }
     return k;   // 兼容旧数据(直接存了 src)
   }).filter(Boolean);
@@ -3634,6 +3635,8 @@ async function saveImagesHistory(images, prompt, isEdit, paramSnap) {
   for (const img of (images || [])) {
     await saveToHistory({
       prompt, revisedPrompt: img.revised_prompt, b64: img.b64, url: img.url,
+      // mime 必须落进历史: 渲染历史/预览时用它拼 data URL, 否则用当前设置会拼出坏图
+      mime: img.mime || null,
       kind: img.kind || 'image', duration: img.duration,
       size: p.size, quality: p.quality, model: p.model,
       format: p.format, seed: p.seed, style: p.style,
@@ -3744,7 +3747,8 @@ function resultAction(el, action) {
   const i = parseInt(el && el.dataset ? el.dataset.ri : '-1', 10);
   const img = _resultImages[i];
   if (!img) { showToast('图片数据已失效', 'error'); return; }
-  const src = img.b64 ? ('data:image/' + (img.format || state.format) + ';base64,' + img.b64) : img.url;
+  const _im = (img.mime || ('image/' + (img.format || state.format)));
+  const src = img.b64 ? ('data:' + _im + ';base64,' + img.b64) : img.url;
   switch (action) {
     case 'copy': copyImageSrc(src); break;
     case 'edit': openEditor(src, img.prompt || state.lastGeneratePrompt || ''); break;
@@ -3764,7 +3768,8 @@ function bindResultItemClick(div, idx) {
     const img = _resultImages[idx];
     if (!img) return;
     // openPreview 本身已按 kind 切图片/视频, 这里不用重复分支
-    const src = img.b64 ? ('data:image/' + (img.format || state.format) + ';base64,' + img.b64) : img.url;
+    const _im = (img.mime || ('image/' + (img.format || state.format)));
+    const src = img.b64 ? ('data:' + _im + ';base64,' + img.b64) : img.url;
     openPreview(itemForPreview(idx), src);
   };
 }
@@ -4126,7 +4131,7 @@ async function saveToHistory(item) {
   }
   // 落盘成功 → 把 base64 填入读图缓存(生成后切历史页立即显示, 无需重读文件)
   if (item.savedPath && item.b64) {
-    _fileImageCacheSet(item.savedPath, 'data:image/' + (item.format || 'png') + ';base64,' + item.b64);
+    _fileImageCacheSet(item.savedPath, 'data:' + (item.mime || ('image/' + (item.format || 'png'))) + ';base64,' + item.b64);
   }
   // 图生图参考原图同样填缓存(供"原图对比"快速显示)
   if (item.refSavedPath && refSnapshot) {
@@ -4205,7 +4210,7 @@ function loadHistory() {
     // 视频: 有落盘路径优先读本地(防外链过期), 无则用 url; 图片走现有 b64/url
     // 优先走落盘文件懒加载: item.b64 是整张图的 base64, 直接内联进 innerHTML 会让
     // 120 张图在同一帧全部解码常驻(卡顿 + OOM 闪退)
-    let src = (item.savedPath && !isVideo) ? '' : (item.b64 ? `data:image/${item.format || 'png'};base64,${item.b64}` : (isVideo && item.savedPath ? '' : item.url));
+    let src = (item.savedPath && !isVideo) ? '' : (item.b64 ? (`data:${item.mime || ('image/' + (item.format || 'png'))};base64,${item.b64}`) : (isVideo && item.savedPath ? '' : item.url));
     // 有落盘路径但无 base64(省内存): 从磁盘读(参考 Image Studio, 历史不存大图)
     let pendingRead = false;
     if (!src && item.savedPath && hasNativeBridge() && NativeBridge.readSavedFileAsync) {
@@ -4717,7 +4722,7 @@ function copyPromptFromPreview() {
 async function savePreviewImage() {
   if (!state.previewItem) return;
   const item = state.previewItem;
-  let src = item.b64 ? `data:image/${item.format || 'png'};base64,${item.b64}` : item.url;
+  let src = item.b64 ? (`data:${item.mime || ('image/' + (item.format || 'png'))};base64,${item.b64}`) : item.url;
   if (!src && item.savedPath && hasNativeBridge()) {
     src = (await cachedReadFile(item.savedPath)) || '';   // 异步读, 不阻塞 JS 线程
   }
