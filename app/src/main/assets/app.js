@@ -1489,6 +1489,10 @@ function switchTab(page) {
   }
   // 切页时关闭模型抽屉(否则会浮在新页面上)
   if (typeof closeModelSheet === 'function') closeModelSheet();
+  // 离开当前页时暂停该页内所有 <video>(历史卡片里的视频会随页面隐藏但仍在播放)
+  document.querySelectorAll('.tab-page:not(.active) video').forEach(function (v) {
+    try { if (!v.paused) v.pause(); } catch (e) {}
+  });
   // 参考图历史页归属"历史"tab(底部高亮 history)
   if (page === 'refhistory') {
     const hb = document.querySelector('.nav-btn[data-page="history"]');
@@ -2664,6 +2668,12 @@ async function generate() {
   statusText.textContent = '正在连接 API...';
   updateTaskStatus('正在连接 API...', 'running');
   resultArea.classList.add('hidden');
+  // 新一轮生成: 清空上一轮的结果(原来只 hidden 不清空, 每次生成都往旧结果后面追加,
+  // 多次生成后结果区堆几百张图, DOM/内存持续增长)
+  const _rg = document.getElementById('resultGrid');
+  if (_rg) _rg.innerHTML = '';
+  _resultImages = [];
+  state.refineSelected = [];
   const lastTick = { t: Date.now(), step: 0 };
   // 心跳守护: 每 12s 刷新一次进度文字, 证明 JS 线程仍活跃(网络慢时避免"无响应"体感)
   const heartbeat = setInterval(function() {
@@ -3042,10 +3052,10 @@ async function generateImage(prompt, onImage) {
   }
   // gemini 兼容端点通常同时接受 openai 风格, 按 apiMode 走即可
   if (state.apiMode === 'images') {
-    return generateImageViaImagesAPI(prompt, null, onImage);
+    return generateImageViaImagesAPI(prompt, onImage);
   }
   // 默认 responses
-  return generateImageViaResponsesAPI(prompt, null, onImage);
+  return generateImageViaResponsesAPI(prompt, onImage);
 }
 
 // Responses API 文生图
@@ -4379,7 +4389,14 @@ async function openPreview(item, src) {
 
 function closePreview(e) {
   if (e && e.target !== document.getElementById('previewModal')) return;
-  document.getElementById('previewModal').classList.add('hidden');
+  const modal = document.getElementById('previewModal');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  // 关闭时必须暂停视频: 否则 <video> 在后台继续解码播放, 持续耗电/发热
+  const vid = document.getElementById('previewVideo');
+  if (vid) {
+    try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (err) {}
+  }
   state.previewItem = null;
 }
 
