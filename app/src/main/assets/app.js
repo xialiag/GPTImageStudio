@@ -3789,7 +3789,9 @@ async function saveToHistory(item) {
   // 编辑(图生图)时记录用到的参考原图, 供历史页"对比原图"用(即使参考图之后被删)
   if (item.isEdit && refSnapshot && hasNativeBridge() && NativeBridge.saveToPrivateDirAsync) {
     try {
-      const refName = 'ref_' + Date.now() + '.' + (refSnapshot.mime === 'image/jpeg' ? 'jpg' : 'png');
+      // 加随机后缀: 同一毫秒内多次保存会撞名(参考图历史用的是 ref_ts_rand, 两者也应区分)
+      const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' +
+        (refSnapshot.mime === 'image/jpeg' ? 'jpg' : 'png');
       const refPath = await bridgeInvoke('saveToPrivateDirAsync', refSnapshot.b64, refName).catch(() => '');
       if (refPath) { item.refSavedPath = refPath; state.lastEditRefSavedPath = refPath; }
     } catch (e) {}
