@@ -3963,8 +3963,7 @@ function saveWithPermission(b64, name, src, isUrl) {
   } else {
     // 无权限 → 存相册(MediaStore, 免权限, 系统相册可见)
     if (isUrl) {
-      const ok = NativeBridge.saveImageFromUrl(src, name);
-      showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
+      saveImageFromUrlAsync(src, name).then(function (ok) { showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error'); });
     } else if (NativeBridge.saveImageAsync) {
       showToast('保存中，请稍候…');
       bridgeInvoke('saveImageAsync', b64, name)
@@ -3975,6 +3974,23 @@ function saveWithPermission(b64, name, src, isUrl) {
       showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
     }
   }
+}
+
+/** 保存 URL 图片到相册: 优先异步桥(同步版在主线程整段下载会冻结 JS 数分钟) */
+function saveImageFromUrlAsync(url, name) {
+  return new Promise(function (resolve) {
+    if (hasNativeBridge() && NativeBridge.saveImageFromUrlAsync) {
+      showToast('保存中，请稍候…');
+      bridgeInvoke('saveImageFromUrlAsync', url, name)
+        .then(function (ok) { resolve(!!ok); })
+        .catch(function () { resolve(false); });
+    } else if (hasNativeBridge() && NativeBridge.saveImageFromUrl) {
+      resolve(!!NativeBridge.saveImageFromUrl(url, name));   // 旧路径: 会阻塞
+    } else {
+      const a = document.createElement('a'); a.href = url; a.download = name; a.target = '_blank'; a.click();
+      resolve(true);
+    }
+  });
 }
 
 /** 保存视频到相册: 优先异步桥(避免主线程冻结数分钟导致 ANR), 没有则退回同步(会卡) */
@@ -4040,8 +4056,7 @@ async function saveResultImage(btnOrSrc, ts) {
           showToast(ok ? '视频已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
         });
       } else {
-        const ok = NativeBridge.saveImageFromUrl(src, name);
-        showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
+        saveImageFromUrlAsync(src, name).then(function (ok) { showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error'); });
       }
     } else {
       const a = document.createElement('a'); a.href = src; a.download = name; a.target = '_blank'; a.click();
@@ -4063,8 +4078,15 @@ function copyImageSrc(src, onDone) {
   if (m && hasNativeBridge() && NativeBridge.copyImageToClipboard) {
     try { done(!!NativeBridge.copyImageToClipboard(m[2].replace(/\s/g, ''), m[1])); return; } catch (e) {}
   }
+  // 远程 http 链接: WebView(file://) 里 fetch 跨域必失败 → 走原生下载后复制
+  // 优先异步版: 同步下载大图会冻结 JS 线程
+  if (!m && hasNativeBridge() && NativeBridge.copyImageFromUrlToClipboardAsync) {
+    bridgeInvoke('copyImageFromUrlToClipboardAsync', src, 'image/png')
+      .then(function (ok) { done(!!ok); })
+      .catch(function () { done(false); });
+    return;
+  }
   if (!m && hasNativeBridge() && NativeBridge.copyImageFromUrlToClipboard) {
-    // 远程 http 链接: WebView(file://) 里 fetch 跨域必失败 → 走原生下载后复制
     try { done(!!NativeBridge.copyImageFromUrlToClipboard(src, 'image/png')); return; } catch (e) { done(false); return; }
   }
   // 浏览器环境: 尽力走浏览器 API

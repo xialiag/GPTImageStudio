@@ -265,6 +265,24 @@ class ImageBridge(
         }
     }
 
+    /** 异步版保存 URL 图片: 同步版在 @JavascriptInterface 里整段下载, 大图会冻结 JS 线程 */
+    @JavascriptInterface
+    fun saveImageFromUrlAsync(requestId: String, imageUrl: String, filename: String) {
+        fileIo.execute {
+            val ok = try {
+                val bytes = downloadBytes(imageUrl)
+                val mime = mimeOf(File(filename))
+                val saved = saveBytesToMediaStore(bytes, filename, mime)
+                if (saved) { Logger.i(TAG, "Image saved to gallery: $filename ($mime, ${bytes.size}B)"); true }
+                else saveToAppDir(bytes, filename) != null
+            } catch (e: Exception) {
+                Log.e(TAG, "saveImageFromUrlAsync failed", e)
+                false
+            }
+            postResult(requestId, JSONObject().apply { put("result", ok) }.toString())
+        }
+    }
+
     /** 保存 URL 视频到相册 (MediaStore.Video, MP4) */
     @JavascriptInterface
     fun saveVideoFromUrl(videoUrl: String, filename: String): Boolean {
@@ -751,6 +769,16 @@ class ImageBridge(
         } catch (e: Exception) {
             Log.e(TAG, "copyImageToClipboard failed", e)
             false
+        }
+    }
+
+    /** 异步版: 同步下载大图再复制会冻结 JS 线程 */
+    @JavascriptInterface
+    fun copyImageFromUrlToClipboardAsync(requestId: String, imageUrl: String, mime: String) {
+        fileIo.execute {
+            val ok = try { copyBytesToClipboard(downloadBytes(imageUrl), mime) }
+                     catch (e: Exception) { Log.e(TAG, "copyImageFromUrlToClipboardAsync failed", e); false }
+            postResult(requestId, JSONObject().apply { put("result", ok) }.toString())
         }
     }
 
