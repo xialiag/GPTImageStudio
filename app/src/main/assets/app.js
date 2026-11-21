@@ -2339,7 +2339,9 @@ function removeRefImage(idx) {
   }
   state.refImageB64 = state.references.length ? state.references[0].b64 : null;
   state.refImageName = state.references.length ? state.references[0].name : null;
-  renderRefList();
+  // 蒙版是画板针对某一张图画的, 参考图变了蒙版必然不再对应 → 清掉, 否则下一张图会被局部编辑
+  state.maskB64 = null;
+  if (typeof renderRefList === 'function') renderRefList();
 }
 
 // 渲染参考图网格
@@ -2849,6 +2851,8 @@ async function generate() {
   // 多次生成后结果区堆几百张图, DOM/内存持续增长)
   const _rg = document.getElementById('resultGrid');
   if (_rg) _rg.innerHTML = '';
+  // 上一轮若是图生图, 结果区还挂着 .result-toolbar(完善提示词/原图对比), 这次文生图会残留
+  resultArea.querySelectorAll('.result-toolbar').forEach(function (t) { t.remove(); });
   _resultImages = [];
   state.refineSelected = [];
   const lastTick = { t: Date.now(), step: 0 };
@@ -2931,6 +2935,12 @@ async function generateBatch(prompt) {
   if (sp) sp.textContent = '生成中...';
   status.classList.remove('hidden');
   resultArea.classList.add('hidden');
+  // 批处理结果在 BatchMode 网格里展示, 清掉上次单张生成残留在结果区的内容
+  resultArea.querySelectorAll('.result-toolbar').forEach(function (t) { t.remove(); });
+  const _bg = document.getElementById('resultGrid');
+  if (_bg) _bg.innerHTML = '';
+  _resultImages = [];
+  state.refineSelected = [];
   updateTaskStatus('批处理生成中...', 'running');
 
   try {
