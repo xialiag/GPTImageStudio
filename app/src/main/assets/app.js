@@ -3437,8 +3437,16 @@ function saveWithPermission(b64, name, src, isUrl) {
   if (hasAllFilesAccess()) {
     // 有权限 → 存指定目录
     if (isUrl) {
-      const ok = NativeBridge.saveUrlToDir(src, name, state.outputDir);
-      showToast(ok ? '已保存到目录' : '保存到目录失败', ok ? 'ok' : 'error');
+      // 异步下载: 视频/大图走同步版会冻结 JS 线程(可达数分钟)
+      if (NativeBridge.saveUrlToDirAsync) {
+        showToast('保存中，请稍候…');
+        bridgeInvoke('saveUrlToDirAsync', src, name, state.outputDir)
+          .then(function (ok) { showToast(ok ? '已保存到目录' : '保存到目录失败', ok ? 'ok' : 'error'); })
+          .catch(function (e) { showToast('保存失败: ' + e.message, 'error'); });
+      } else {
+        const ok = NativeBridge.saveUrlToDir(src, name, state.outputDir);
+        showToast(ok ? '已保存到目录' : '保存到目录失败', ok ? 'ok' : 'error');
+      }
     } else {
       const ok = NativeBridge.saveToDir(b64, name, state.outputDir);
       showToast(ok ? '已保存到目录' : '保存到目录失败', ok ? 'ok' : 'error');
@@ -3453,6 +3461,23 @@ function saveWithPermission(b64, name, src, isUrl) {
       showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
     }
   }
+}
+
+/** 保存视频到相册: 优先异步桥(避免主线程冻结数分钟导致 ANR), 没有则退回同步(会卡) */
+function saveVideoToGalleryAsync(url, name) {
+  return new Promise(function (resolve) {
+    if (hasNativeBridge() && NativeBridge.saveVideoFromUrlAsync) {
+      showToast('视频保存中，请稍候…');
+      bridgeInvoke('saveVideoFromUrlAsync', url, name)
+        .then(function (ok) { resolve(!!ok); })
+        .catch(function () { resolve(false); });
+    } else if (hasNativeBridge() && NativeBridge.saveVideoFromUrl) {
+      resolve(!!NativeBridge.saveVideoFromUrl(url, name));   // 旧路径: 会阻塞
+    } else {
+      const a = document.createElement('a'); a.href = url; a.download = name; a.target = '_blank'; a.click();
+      resolve(true);
+    }
+  });
 }
 
 // btnOrSrc: 按钮(this) 或 src 字符串; target: 'gallery'(相册) | 'dir'(指定目录)
@@ -3489,8 +3514,9 @@ async function saveResultImage(btnOrSrc, ts) {
       if (target === 'dir') {
         saveWithPermission('', name, src, true);
       } else if (kind === 'video') {
-        const ok = NativeBridge.saveVideoFromUrl(src, name);
-        showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
+        saveVideoToGalleryAsync(src, name).then(function (ok) {
+          showToast(ok ? '视频已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
+        });
       } else {
         const ok = NativeBridge.saveImageFromUrl(src, name);
         showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
@@ -4089,13 +4115,9 @@ async function savePreviewImage() {
     if (item.kind === 'video') {
       // 视频预览保存: 直接下载 url(相册)
       const vname = 'GPTImage_' + (item.timestamp || Date.now()) + '.mp4';
-      if (hasNativeBridge() && NativeBridge.saveVideoFromUrl) {
-        const ok = NativeBridge.saveVideoFromUrl(src, vname);
-        showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
-      } else {
-        const a = document.createElement('a'); a.href = src; a.download = vname; a.target = '_blank'; a.click();
-        showToast('已下载');
-      }
+      saveVideoToGalleryAsync(src, vname).then(function (ok) {
+        showToast(ok ? '视频已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
+      });
     } else {
       // 只传时间戳(纯数字), 扩展名由 saveResultImage 统一生成, 避免 .xxx.png.png
       saveResultImage(src, item.timestamp);

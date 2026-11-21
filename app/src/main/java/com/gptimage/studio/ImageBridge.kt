@@ -4,8 +4,6 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -186,11 +184,12 @@ class ImageBridge(
     fun saveImage(base64Data: String, filename: String): Boolean {
         return try {
             val bytes = Base64.decode(base64Data, Base64.DEFAULT)
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                ?: throw Exception("Failed to decode image")
-            val saved = saveToMediaStore(bitmap, filename)
+            // 直接写原始字节: 原实现先 decode 成 Bitmap 再以 PNG 100 重编码,
+            // 用户选 JPEG/WebP 存进相册却变成更大的 PNG, 格式选择形同虚设
+            val mime = mimeOf(File(filename))
+            val saved = saveBytesToMediaStore(bytes, filename, mime)
             if (saved) {
-                Logger.i(TAG, "Image saved to gallery")
+                Logger.i(TAG, "Image saved to gallery: $filename ($mime, ${bytes.size}B)")
                 true
             } else {
                 saveToAppDir(bytes, filename) != null
@@ -201,14 +200,46 @@ class ImageBridge(
         }
     }
 
+    /** 按原始字节写 MediaStore(保留原格式/画质), 失败时删除 pending 条目避免图库孤儿 */
+    private fun saveBytesToMediaStore(bytes: ByteArray, filename: String, mime: String): Boolean {
+        return try {
+            val outputDir = prefs.getString("save_dir", defaultSaveDir) ?: defaultSaveDir
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, outputDir)
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val resolver = activity.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+            try {
+                resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw Exception("openOutputStream null")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }
+                true
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "MediaStore bytes save failed", e)
+            false
+        }
+    }
+
     @JavascriptInterface
     fun saveImageFromUrl(imageUrl: String, filename: String): Boolean {
         return try {
             val bytes = downloadBytes(imageUrl)
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                ?: throw Exception("Failed to decode image")
-            val saved = saveToMediaStore(bitmap, filename)
-            if (saved) { Logger.i(TAG, "Image saved to gallery"); true }
+            // 同样直接写原始字节(URL 上的图本身就是完整编码), mime 按文件名推断
+            val mime = mimeOf(File(filename))
+            val saved = saveBytesToMediaStore(bytes, filename, mime)
+            if (saved) { Logger.i(TAG, "Image saved to gallery: $filename ($mime, ${bytes.size}B)"); true }
             else { saveToAppDir(bytes, filename) != null }
         } catch (e: Exception) {
             Log.e(TAG, "saveImageFromUrl failed", e)
@@ -225,6 +256,22 @@ class ImageBridge(
         } catch (e: Exception) {
             Log.e(TAG, "saveVideoFromUrl failed", e)
             false
+        }
+    }
+
+    /** 异步版视频保存到相册。同步版在 @JavascriptInterface 里整段下载 10MB+ 视频,
+     *  会冻结 WebView 的 JS 线程数分钟 → 全界面按钮失灵 → 系统弹 ANR。 */
+    @JavascriptInterface
+    fun saveVideoFromUrlAsync(requestId: String, videoUrl: String, filename: String) {
+        fileIo.execute {
+            try {
+                val bytes = downloadBytes(videoUrl)
+                val ok = saveVideoToMediaStore(bytes, filename)
+                postResult(requestId, JSONObject().apply { put("result", ok) }.toString())
+            } catch (e: Exception) {
+                Log.e(TAG, "saveVideoFromUrlAsync failed", e)
+                postError(requestId, e.message ?: "video save error")
+            }
         }
     }
 
@@ -341,40 +388,6 @@ class ImageBridge(
             .build()
     }
 
-    private fun saveToMediaStore(bitmap: Bitmap, filename: String): Boolean {
-        return try {
-            val outputDir = prefs.getString("save_dir", defaultSaveDir) ?: defaultSaveDir
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, outputDir)
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
-            val resolver = activity.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return false
-
-            try {
-                resolver.openOutputStream(uri)?.use { os ->
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, os)
-                } ?: throw Exception("openOutputStream null")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                }
-            } catch (e: Exception) {
-                runCatching { resolver.delete(uri, null, null) }  // 同上: 不留 pending 孤儿
-                throw e
-            }
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "MediaStore save failed", e)
-            false
-        }
-    }
 
     private fun saveToAppDir(bytes: ByteArray, filename: String): File? {
         return try {
@@ -588,6 +601,25 @@ class ImageBridge(
         } catch (e: Exception) {
             Log.e(TAG, "saveToDir failed", e)
             false
+        }
+    }
+
+    /** 异步版: 保存 URL(图或视频)到指定目录。同步版会让 JS 线程整段等下载完成。 */
+    @JavascriptInterface
+    fun saveUrlToDirAsync(requestId: String, imageUrl: String, filename: String, dir: String) {
+        fileIo.execute {
+            try {
+                val bytes = downloadBytes(imageUrl)
+                val target = normalizeSaveDir(dir)
+                target.mkdirs()
+                val file = File(target, filename)
+                FileOutputStream(file).use { it.write(bytes) }
+                Logger.i(TAG, "已保存到目录(async): ${file.absolutePath} ${bytes.size}B")
+                postResult(requestId, JSONObject().apply { put("result", true) }.toString())
+            } catch (e: Exception) {
+                Log.e(TAG, "saveUrlToDirAsync failed", e)
+                postError(requestId, e.message ?: "save dir error")
+            }
         }
     }
 
