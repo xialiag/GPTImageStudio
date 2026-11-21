@@ -772,7 +772,10 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 .ws-tab .ws-close:hover { color: var(--error); background: var(--bg-hover); }
 .ws-add { width: 28px; height: 28px; flex: 0 0 auto; border-radius: var(--radius-sm);
   background: var(--bg-input); border: 1px solid var(--border-light); color: var(--fg-dim);
-  font-size: 16px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  font-size: 16px; display: flex; align-items: center; justify-content: center; cursor: pointer;
+  position: relative; }
+/* 视觉 28px, 命中区扩到 44px */
+.ws-add::after { content: ''; position: absolute; inset: -8px; }
 .ws-add:hover { color: var(--accent); border-color: var(--accent); }
 
 /* ===== 焚决库切换栏 ===== */
@@ -888,3 +891,7 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
   max-height: 120px; overflow-y: auto; }
 .task-retry { margin-top: 8px; align-self: flex-start; }
 .task-status-card { display: flex; flex-direction: column; }
+
+/* 单工作区: 栏更紧凑(降低 34px 常驻带来的首屏挤压) */
+.ws-bar-single { height: 30px; padding: 0 8px; border-bottom-color: transparent; }
+.ws-bar-single .ws-tab { padding: 2px 8px; opacity: .75; }

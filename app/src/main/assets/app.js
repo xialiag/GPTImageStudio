@@ -4655,9 +4655,13 @@ function syncParamControls() {
 function renderWsBar() {
   const list = document.getElementById('wsList');
   if (!list) return;
-  // 单工作区时隐藏工作区栏，节省竖向空间
+  // 必须始终显示: 原实现"只有 1 个工作区时隐藏", 而新建工作区的「+」就在这条栏里 →
+  // 首次用户永远看不到入口, 工作区功能实际上无法启用
   const bar = document.getElementById('wsBar');
-  if (bar) bar.style.display = state.workspaces.length > 1 ? 'flex' : 'none';
+  if (bar) {
+    bar.style.display = 'flex';
+    bar.classList.toggle('ws-bar-single', state.workspaces.length <= 1);
+  }
   list.innerHTML = '';
   state.workspaces.forEach(function(w, i) {
     const tab = document.createElement('button');
