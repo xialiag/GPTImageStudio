@@ -204,8 +204,8 @@
 '          <div class="bm-result">',
 '            <img src="' + src + '" alt="结果">',
 '            <div class="bm-res-actions">',
-'              <button class="bm-save1" data-id="' + f.id + '" data-src="' + src + '">保存</button>',
-'              <button class="bm-copy" data-id="' + f.id + '" data-src="' + src + '">复制</button>',
+'              <button class="bm-save1" data-id="' + f.id + '">保存</button>',
+'              <button class="bm-copy" data-id="' + f.id + '">复制</button>',
 '            </div>',
 '          </div>'
         ].join('');
@@ -224,8 +224,15 @@
     });
 
     grid.querySelectorAll('.bm-del').forEach(b => b.addEventListener('click', () => removeFile(b.dataset.id)));
-    grid.querySelectorAll('.bm-save1').forEach(b => b.addEventListener('click', () => saveOne(b.dataset.src)));
-    grid.querySelectorAll('.bm-copy').forEach(b => b.addEventListener('click', () => copyResult(b.dataset.src)));
+    // 按 data-id 从 BM.results 取图: 不再把整段 base64 复制进每个按钮的 data-src
+    const srcOf = (id) => {
+      const r = BM.results[id];
+      if (!r || !r.length) return '';
+      const it = r[0];
+      return it.b64 ? ('data:' + resultMime() + ';base64,' + it.b64) : it.url;
+    };
+    grid.querySelectorAll('.bm-save1').forEach(b => b.addEventListener('click', () => { const s2 = srcOf(b.dataset.id); if (s2) saveOne(s2); }));
+    grid.querySelectorAll('.bm-copy').forEach(b => b.addEventListener('click', () => { const s2 = srcOf(b.dataset.id); if (s2) copyResult(s2); }));
   }
 
   function renderFooter() {
