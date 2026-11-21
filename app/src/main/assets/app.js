@@ -1544,9 +1544,12 @@ function setSize(btn) {
 function setSizeFromInput() {
   const w = document.getElementById('sizeW');
   const h = document.getElementById('sizeH');
-  const width = parseInt(w && w.value);
-  const height = parseInt(h && h.value);
-  if (isNaN(width) || isNaN(height) || width < 128 || height < 128) { showToast('请输入有效分辨率 (≥128)', 'error'); return; }
+  const width = parseInt(w && w.value, 10);
+  const height = parseInt(h && h.value, 10);
+  const MIN = 128, MAX = 4096;   // 多数上游对超大尺寸直接 400, 也有内存风险
+  if (isNaN(width) || isNaN(height)) { showToast('请输入有效分辨率', 'error'); return; }
+  if (width < MIN || height < MIN) { showToast('分辨率不能小于 ' + MIN, 'error'); return; }
+  if (width > MAX || height > MAX) { showToast('分辨率不能大于 ' + MAX, 'error'); return; }
   state.size = width + 'x' + height;
   safeSetItem('gpt_size', state.size);
   document.querySelectorAll('.size-btn').forEach(b => b.classList.remove('active'));
@@ -3375,6 +3378,12 @@ async function generateEditViaImagesAPI(prompt, onImage) {
 }
 
 // ===== 公共工具 =====
+/** 当前输出格式 → 文件扩展名(jpeg 用 jpg), 统一入口避免多处写法漂移 */
+function curExt() {
+  const f = state.format || 'png';
+  return f === 'jpeg' ? 'jpg' : f;
+}
+
 /** 解析种子: 非法/空返回 null(调用方据此决定是否发送), 合法返回整数 */
 function safeSeed() {
   if (state.seed === '' || state.seed === null || state.seed === undefined) return null;
@@ -3583,7 +3592,7 @@ function cancelGeneration() {
 function autoSaveImage(img) {
   if (!img || !img.b64) return Promise.resolve();
   if (!hasNativeBridge() || !NativeBridge.saveToPrivateDirAsync) return Promise.resolve();
-  const ext = state.format === 'jpeg' ? 'jpg' : state.format;
+  const ext = curExt();
   const name = 'GPTImage_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' + ext;
   return bridgeInvoke('saveToPrivateDirAsync', img.b64, name).then(path => {
     if (path) img.savedPath = path;
@@ -3853,7 +3862,7 @@ async function saveResultImage(btnOrSrc, ts) {
   if (!src) return;
   if (src.startsWith('data:')) {
     const b64 = src.split(',')[1];
-    const ext = state.format === 'jpeg' ? 'jpg' : state.format;
+    const ext = curExt();
     const name = `GPTImage_${ts}.${ext}`;
     if (hasNativeBridge()) {
       if (target === 'dir') {
