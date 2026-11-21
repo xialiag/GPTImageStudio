@@ -3984,11 +3984,16 @@ function copyImageSrc(src, onDone) {
     showToast(ok ? '已复制到剪贴板' : '复制失败', ok ? 'ok' : 'error');
   };
   if (!src) { done(false); return; }
-  const m = /^data:([^;]+);base64,(.*)$/.exec(src || '');
+  // base64 可能含换行(部分接口会折行), 用 [\s\S]* 而不是 .
+  const m = /^data:([^;]+);base64,([\s\S]*)$/.exec(src || '');
   if (m && hasNativeBridge() && NativeBridge.copyImageToClipboard) {
-    try { done(!!NativeBridge.copyImageToClipboard(m[2], m[1])); return; } catch (e) {}
+    try { done(!!NativeBridge.copyImageToClipboard(m[2].replace(/\s/g, ''), m[1])); return; } catch (e) {}
   }
-  // 非 data URL 或原生不可用: 尽力走浏览器 API
+  if (!m && hasNativeBridge() && NativeBridge.copyImageFromUrlToClipboard) {
+    // 远程 http 链接: WebView(file://) 里 fetch 跨域必失败 → 走原生下载后复制
+    try { done(!!NativeBridge.copyImageFromUrlToClipboard(src, 'image/png')); return; } catch (e) { done(false); return; }
+  }
+  // 浏览器环境: 尽力走浏览器 API
   (async function () {
     try {
       const resp = await fetch(src);

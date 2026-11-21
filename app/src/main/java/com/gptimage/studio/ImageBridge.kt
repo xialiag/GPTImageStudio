@@ -735,30 +735,42 @@ class ImageBridge(
         }
     }
 
-    /** 复制图片到系统剪贴板。WebView 是 file:// 来源(非安全上下文), navigator.clipboard.write(图片) 必然失败,
-     *  只能走原生: 把 base64 落到 cache 目录 → FileProvider 生成 content:// → ClipData.newUri。 */
+    /** 复制 base64 图片到系统剪贴板。WebView 是 file:// 来源(非安全上下文),
+     *  navigator.clipboard.write(图片) 必然失败, 只能走原生。 */
     @JavascriptInterface
     fun copyImageToClipboard(base64Data: String, mime: String): Boolean {
         return try {
-            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
-            val dir = File(activity.cacheDir, "clipboard").apply { mkdirs() }
-            val ext = when (mime) { "image/jpeg" -> "jpg"; "image/webp" -> "webp"; "image/gif" -> "gif"; else -> "png" }
-            val f = File(dir, "clip_${System.currentTimeMillis()}.$ext")
-            // 清掉上一次的临时图, 避免 cache 目录堆积
-            dir.listFiles()?.forEach { old -> if (old != f && System.currentTimeMillis() - old.lastModified() > 60_000) runCatching { old.delete() } }
-            f.writeBytes(bytes)
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                activity, "${activity.packageName}.fileprovider", f
-            )
-            val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            val clip = android.content.ClipData.newUri(activity.contentResolver, "image", uri)
-            cm.setPrimaryClip(clip)
-            Logger.i(TAG, "图片已复制到剪贴板: ${f.name} ${bytes.size}B")
-            true
+            copyBytesToClipboard(Base64.decode(base64Data, Base64.DEFAULT), mime)
         } catch (e: Exception) {
             Log.e(TAG, "copyImageToClipboard failed", e)
             false
         }
+    }
+
+    /** 从远程 URL 复制图片到剪贴板: WebView(file://) 里 fetch 跨域必失败, 只能原生下载后复制 */
+    @JavascriptInterface
+    fun copyImageFromUrlToClipboard(imageUrl: String, mime: String): Boolean {
+        return try {
+            copyBytesToClipboard(downloadBytes(imageUrl), mime)
+        } catch (e: Exception) {
+            Log.e(TAG, "copyImageFromUrlToClipboard failed", e)
+            false
+        }
+    }
+
+    /** 落 cache 目录 → FileProvider content:// → ClipData.newUri */
+    private fun copyBytesToClipboard(bytes: ByteArray, mime: String): Boolean {
+        val dir = File(activity.cacheDir, "clipboard").apply { mkdirs() }
+        val ext = when (mime) { "image/jpeg" -> "jpg"; "image/webp" -> "webp"; "image/gif" -> "gif" else -> "png" }
+        val f = File(dir, "clip_${System.currentTimeMillis()}.$ext")
+        // 清掉 60s 前的临时图, 避免 cache 目录堆积
+        dir.listFiles()?.forEach { old -> if (old != f && System.currentTimeMillis() - old.lastModified() > 60_000) runCatching { old.delete() } }
+        f.writeBytes(bytes)
+        val uri = androidx.core.content.FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", f)
+        val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newUri(activity.contentResolver, "image", uri))
+        Logger.i(TAG, "图片已复制到剪贴板: ${f.name} ${bytes.size}B")
+        return true
     }
 
     // 调试服务器开关
