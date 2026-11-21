@@ -1496,6 +1496,12 @@ function switchTab(page) {
   }
   // 离开日志页就停掉自动刷新
   if (page !== 'logs' && typeof stopLogAutoRefresh === 'function') stopLogAutoRefresh();
+  // 离开历史页时清掉"A/B 对比"的半选状态: 否则用户在别处待一会儿回来,
+  // 长按第一张就直接弹对比(已经忘了之前选过 A)
+  if (page !== 'history' && state.historyCompareA) {
+    state.historyCompareA = null;
+    document.querySelectorAll('.history-item.compare-a').forEach(function (el) { el.classList.remove('compare-a'); });
+  }
   // 切页时关闭模型抽屉(否则会浮在新页面上)
   if (typeof closeModelSheet === 'function') closeModelSheet();
   // 离开当前页时暂停该页内所有 <video>(历史卡片里的视频会随页面隐藏但仍在播放)
@@ -4444,12 +4450,17 @@ async function openHistoryCompare(item, src) {
   // 无基准 A 时，设当前图为 A（高亮提示下一张作 B）
   if (!state.historyCompareA) {
     state.historyCompareA = { item, src };
+    // 高亮已选的 A 卡片, 让用户知道"已选了一张, 等第二张"
+    document.querySelectorAll('.history-item.compare-a').forEach(function (el) { el.classList.remove('compare-a'); });
+    const el = document.querySelector('.history-item[data-ts="' + item.timestamp + '"]');
+    if (el) el.classList.add('compare-a');
     showToast('已选 A，再长按另一张图进行对比');
     return;
   }
   // 有基准 A → 当前图为 B，打开对比
   const a = state.historyCompareA;
   state.historyCompareA = null;
+  document.querySelectorAll('.history-item.compare-a').forEach(function (el) { el.classList.remove('compare-a'); });
   const imgA = document.getElementById('compareImgA');
   const imgB = document.getElementById('compareImgB');
   imgA.src = a.src;
