@@ -1339,7 +1339,8 @@ function loadSettings() {
     }
   } catch (e) { jsLog('W', 'History', '历史瘦身失败: ' + e.message); }
 
-// 恢复上次的任务类型(图像/视频): 不恢复的话重启后永远回到图像, 而视频参数却还是上次的
+  restoreHistoryMode();
+  // 恢复上次的任务类型(图像/视频): 不恢复的话重启后永远回到图像, 而视频参数却还是上次的
   const savedTaskType = localStorage.getItem('gpt_taskType');
   if (savedTaskType === 'video' || savedTaskType === 'image') {
     try { setTaskType(savedTaskType, false); } catch (e) {}
@@ -2091,10 +2092,21 @@ function setRequestPolicy(val) {
 // ===== 历史搜索/筛选 =====
 function setHistoryMode(mode) {
   state.historyModeFilter = mode;
+  safeSetItem('gpt_historyMode', mode);   // 记住筛选, 切页/重启后不重置
   document.querySelectorAll('.history-filter-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.mode === mode);
   });
   loadHistory();
+}
+
+/** 启动时恢复历史筛选(仅恢复状态与按钮高亮, 不触发渲染) */
+function restoreHistoryMode() {
+  const m = localStorage.getItem('gpt_historyMode');
+  if (!m) return;
+  state.historyModeFilter = m;
+  document.querySelectorAll('.history-filter-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.mode === m);
+  });
 }
 
 // ===== 历史导入/导出 =====
