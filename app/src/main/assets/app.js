@@ -3579,7 +3579,15 @@ function appendResultImage(img, isEdit) {
   grid.appendChild(div);
   // 图生图结果区加 tool bar(勾选完善/原图对比)
   if (isEdit) ensureResultToolbar();
-  if (area) area.classList.remove('hidden');
+  if (area) {
+    const wasHidden = area.classList.contains('hidden');
+    area.classList.remove('hidden');
+    // 第一张结果出现时滚到结果区: 用户点生成后通常停在页面上方(提示词/参考图),
+    // 不滚动的话根本看不到结果已经出来了
+    if (wasHidden) setTimeout(function () {
+      try { area.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+    }, 60);
+  }
 }
 
 // 确保结果区操作栏存在(仅图生图)
@@ -3593,42 +3601,6 @@ function ensureResultToolbar() {
       <button class="btn-sm" onclick="openRefCompareAll()" style="flex:1">原图对比</button>`;
   area.appendChild(bar);
   updateRefineCount();
-}
-
-function displayResults(images, isEdit) {
-  isEdit = !!isEdit;
-  const grid = document.getElementById('resultGrid');
-  const area = document.getElementById('resultArea');
-  grid.innerHTML = '';
-  _resultImages = [];   // 重新开始一批结果: 索引从头计
-
-  images.forEach(img => {
-    const idx = _resultImages.length;
-    _resultImages.push(img);
-    const isSel = state.refineSelected.indexOf(idx) >= 0;
-    const div = document.createElement('div');
-    div.className = 'result-item' + (isSel ? ' refine-selected' : '');
-    div.innerHTML = resultItemHTML(img, isEdit, idx);
-    bindResultItemClick(div, idx);
-
-    grid.appendChild(div);
-  });
-
-  // 结果区操作栏: 用勾选的图完善提示词(支持多选) + 原图对比 (仅图生图)
-  area.querySelectorAll('.result-toolbar').forEach(function(t) { t.remove(); });
-  if (isEdit) {
-    const bar = document.createElement('div');
-    bar.className = 'result-toolbar';
-    bar.innerHTML = `
-      <button class="btn-sm btn-accent" onclick="refinePromptWithImage(selectedResultSrcs())" style="flex:1">用选中图完善提示词 (<span id="refineCount">0</span>)</button>
-      <button class="btn-sm" onclick="openRefCompareAll()" style="flex:1">原图对比</button>`;
-    area.appendChild(bar);
-    updateRefineCount();
-  }
-
-  area.classList.remove('hidden');
-  area.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  showToast(`生成完成 · ${images.length} ${state.taskType === 'video' ? '段视频' : '张图片'}`);
 }
 
 // 更新已勾选完善的数量
