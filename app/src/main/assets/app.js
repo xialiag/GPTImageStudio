@@ -2667,6 +2667,20 @@ async function generateBatch(prompt) {
 
 // ===== 视频生成 (异步任务基元) =====
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+/** 可被取消打断的等待: 每 250ms 检查一次 state.generating,
+ *  否则点取消后要等满整个轮询间隔(5s)才响应 */
+function sleepCancelable(ms) {
+  return new Promise(function (resolve, reject) {
+    const started = Date.now();
+    const tick = function () {
+      if (typeof state !== 'undefined' && state.generating === false) { reject(new Error('cancel: 用户取消')); return; }
+      if (Date.now() - started >= ms) { resolve(); return; }
+      setTimeout(tick, Math.min(250, ms - (Date.now() - started)));
+    };
+    tick();
+  });
+}
 // 视频端点(相对 baseUrl): 默认 OpenAI 风格 /videos (POST 建任务, GET /videos/{id} 轮询)
 function videoEndpoint() {
   return state.videoEndpoint || '/videos';
@@ -2737,7 +2751,7 @@ async function pollVideoTask(pollUrl, id, timeoutMs) {
     const elapsed = Math.round((Date.now() - started) / 1000);
     const phase = status === 'queued' || status === 'pending' || status === 'waiting' ? '排队中' : '生成中';
     updateStatus('视频' + phase + ' (已等 ' + elapsed + 's)');
-    await sleep(5000);
+    await sleepCancelable(5000);
   }
   throw new Error('视频生成超时(5分钟), 请稍后重试或查看任务');
 }
