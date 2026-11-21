@@ -2925,7 +2925,7 @@ function buildResponsesImageBody(prompt, extra) {
   const body = {
     model: state.model,
     input: [{ type: 'input_text', text: prompt }],
-    tools: [{ type: 'image_generation', size: state.size, n: 1 }],
+    tools: [{ type: 'image_generation', size: effectiveSize(state.model, state.size), n: 1 }],
   };
   if (state.quality && state.quality !== 'auto') body.tools[0].quality = state.quality;
   applyAdvancedParams(body.tools[0]);
@@ -2944,7 +2944,7 @@ async function generateImageViaImagesAPI(prompt, onImage) {
   const body = {
     model: state.model,
     prompt,
-    size: state.size,
+    size: effectiveSize(state.model, state.size),
     n: state.n,
     // images/generations 的 response_format 只接受 b64_json/url, 图片格式用 output_format
     response_format: 'b64_json',
@@ -3034,7 +3034,7 @@ function buildResponsesEditBody(prompt) {
   const body = {
     model: state.model,
     input: [{ type: 'input_text', text: prompt }],
-    tools: [{ type: 'image_generation', size: state.size, n: 1 }],
+    tools: [{ type: 'image_generation', size: effectiveSize(state.model, state.size), n: 1 }],
   };
   if (state.quality && state.quality !== 'auto') body.tools[0].quality = state.quality;
   if (state.refImageB64) {
@@ -3062,7 +3062,7 @@ async function generateEditViaImagesAPI(prompt, onImage) {
 
   // edits 走原生 multipart(WebView fetch 有 CORS, 原生绕开; 中转要 multipart)
   jsLog('I', 'Edit', 'edits 走 multipart(原生), model=' + state.model + ', refs=' + refs.length);
-  const fields = { model: state.model, prompt: prompt, size: state.size, n: String(state.n) };
+  const fields = { model: state.model, prompt: prompt, size: effectiveSize(state.model, state.size), n: String(state.n) };
   const files = refs.map(function(r, ri) {
     return { name: 'image', filename: (r.name || ('reference_' + ri)) + '.' + ((r.mime || 'image/png') === 'image/jpeg' ? 'jpg' : 'png'), b64: r.b64, mime: r.mime || 'image/png' };
   });
@@ -3108,6 +3108,26 @@ async function generateEditViaImagesAPI(prompt, onImage) {
 }
 
 // ===== 公共工具 =====
+
+/** 按模型规整尺寸: dall-e-3 只接受 3 个固定枚举, 其它模型原样返回用户选择。
+ *  不做这层会把 1024x1536 发给 dall-e-3 → 400 */
+function effectiveSize(model, size) {
+  const s = size || '1024x1024';
+  if (/^dall-e-3$/i.test(model || '')) {
+    const allowed = { '1024x1024': '1024x1024', '1792x1024': '1792x1024', '1024x1792': '1024x1792' };
+    if (allowed[s]) return s;
+    // 按宽高比挑最接近的合法值
+    const m = /^(\d+)x(\d+)$/.exec(s);
+    const w = m ? parseInt(m[1], 10) : 1024;
+    const h = m ? parseInt(m[2], 10) : 1024;
+    const r = w / h;
+    if (r > 1.2) return '1792x1024';
+    if (r < 0.83) return '1024x1792';
+    return '1024x1024';
+  }
+  return s;
+}
+
 function apiJsonHeaders() {
   return { 'Authorization': `Bearer ${state.apiKey}`, 'Content-Type': 'application/json' };
 }
