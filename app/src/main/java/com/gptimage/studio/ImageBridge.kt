@@ -398,12 +398,19 @@ class ImageBridge(
 
     // --- Internal helpers ---
 
+    // 必须复用同一个 client: 每次 new 一个都会带独立 ConnectionPool + Dispatcher 线程池,
+    // 旧 client 不会被回收 -> 生成/轮询频繁发起请求时线程与连接持续泄漏
+    @Volatile private var sharedClient: OkHttpClient? = null
     private fun getOkHttpClient(): OkHttpClient {
-        return OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.MINUTES)
-            .writeTimeout(30, TimeUnit.MINUTES)
-            .build()
+        sharedClient?.let { return it }
+        return synchronized(this) {
+            sharedClient ?: OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(3, TimeUnit.MINUTES)
+                .writeTimeout(30, TimeUnit.MINUTES)
+                .build()
+                .also { sharedClient = it }
+        }
     }
 
 

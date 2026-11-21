@@ -3178,7 +3178,7 @@ async function generateVideo(prompt) {
   if (r) return { ...r, kind: 'video', mime: 'video/mp4', duration: state.video.duration, prompt: prompt, model: state.model };
   const id = submit.id || submit.task_id || submit.request_id || submit.vid || '';
   if (!id) throw new Error('视频任务未返回任务 ID: ' + JSON.stringify(submit).slice(0, 200));
-  const pollUrl = videoEndpoint().replace(/\/$/, '') + '/' + id;
+  const pollUrl = videoEndpoint().replace(/\/$/, '') + '/' + encodeURIComponent(String(id));
   const done = await pollVideoTask(pollUrl, id);
   const res = resolveVideoResult(done);
   if (!res || !res.url) throw new Error('未能从任务结果解析视频地址: ' + JSON.stringify(done).slice(0, 200));
