@@ -918,3 +918,12 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 .profile-key-ok { flex: 0 0 auto; color: var(--success); font-size: 10px; }
 .profile-key-missing { flex: 0 0 auto; color: var(--error); font-weight: 700; font-size: 11px;
   width: 12px; text-align: center; }
+
+/* BaseURL 实际请求地址预览 */
+.url-preview { margin-top: 6px; font-size: var(--fs-xs); color: var(--fg-dim);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.url-preview .up-label { color: var(--fg-muted); }
+.url-preview code { font-family: var(--mono); font-size: 10px; padding: 1px 6px;
+  border-radius: var(--radius-sm); background: var(--bg-input); color: var(--accent);
+  word-break: break-all; }
+.url-preview .up-sep { color: var(--fg-muted); }

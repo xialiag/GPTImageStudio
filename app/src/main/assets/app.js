@@ -505,6 +505,8 @@ function saveProfiles() {
 function setApiMode(mode) {
   state.apiMode = mode;
   saveProfiles();
+  syncCustomSelect('csApiMode', 'apiMode', mode);   // 同步下拉 label(否则一直显示旧模式)
+  updateUrlPreview();
   showToast(mode === 'responses' ? '已切换为 Responses API' : '已切换为 Images API');
 }
 
@@ -570,7 +572,14 @@ function syncCustomSelect(id, type, value) {
   const label = wrap.querySelector('.cs-label');
   const options = wrap.querySelectorAll('.cs-option');
   options.forEach(o => o.classList.toggle('active', o.dataset.value === value));
-  if (label && id === 'csModel') label.textContent = modelLabelText(value);
+  if (label && id === 'csModel') {
+    label.textContent = modelLabelText(value);
+  } else if (label) {
+    // 非模型下拉(如 API 形态)也要同步 label: 原来只有 csModel 会更新,
+    // apiMode 的 label 永远停在 HTML 里写死的"Responses API", 与实际模式不符(严重误导)
+    const active = Array.prototype.find.call(options, function (o) { return o.dataset.value === value; });
+    if (active) label.textContent = active.textContent.trim();
+  }
   const trigger = wrap.querySelector('.cs-trigger');
   if (trigger) trigger.dataset.value = value;
 }
@@ -1264,6 +1273,7 @@ function loadSettings() {
   if (uidEl) uidEl.value = state.userIdentifier;
   syncCustomSelect('csModel', 'model', state.model);
   syncCustomSelect('csApiMode', 'apiMode', state.apiMode);
+  updateUrlPreview();
   // 输出目录 (从 NativeBridge prefs 读)
   state.outputDir = getOutputDir();
   var outEl = document.getElementById('outputDirInput');
@@ -1388,6 +1398,7 @@ function saveSettings() {
   safeSetItem('gpt_negPrompt', state.negativePrompt);
   safeSetItem('gpt_style', state.style);
   updateApiStatus();
+  updateUrlPreview();
 }
 
 // 兜底: 移动端用返回键/Home 键退出时不一定触发 focusout, 会导致刚输入的 API Key/BaseURL 丢失。
@@ -1403,6 +1414,14 @@ document.addEventListener('visibilitychange', function () {
   if (document.visibilityState === 'hidden') flushPendingSettings();
 });
 window.addEventListener('pagehide', flushPendingSettings);
+
+// BaseURL 输入时实时刷新"实际请求地址"预览, 让用户在保存前就能看出拼错了
+document.addEventListener('input', function (e) {
+  if (e.target && e.target.id === 'baseUrlInput') {
+    state.baseUrl = e.target.value.replace(/\/+$/, '');
+    updateUrlPreview();
+  }
+});
 
 // Save settings on blur
 document.addEventListener('focusout', function(e) {
@@ -1420,7 +1439,24 @@ document.addEventListener('focusout', function(e) {
   }
 });
 
+// 更新「实际请求地址」预览(baseUrl 输入/切换配置/API 形态时调用)
+function updateUrlPreview() {
+  const el = document.getElementById('urlPreview');
+  if (!el) return;
+  const base = (state.baseUrl || '').trim();
+  if (!base) { el.textContent = ''; return; }
+  const modelsUrl = apiUrl(base, '/models');
+  const genUrl = state.apiMode === 'images'
+    ? apiUrl(base, '/images/generations')
+    : apiUrl(base, '/responses');
+  el.innerHTML = '<span class="up-label">实际请求</span>'
+    + '<code>' + escapeHtml(modelsUrl) + '</code>'
+    + '<span class="up-sep">·</span>'
+    + '<code>' + escapeHtml(genUrl) + '</code>';
+}
+
 // ===== API 状态 =====
+
 function updateApiStatus() {
   const dot = document.querySelector('.api-dot');
   const text = document.querySelector('.api-text');

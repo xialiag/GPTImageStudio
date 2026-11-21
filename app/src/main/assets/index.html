@@ -409,8 +409,10 @@
           </div>
           <div class="setting-card">
             <label class="label">Base URL</label>
-            <input type="text" id="baseUrlInput" class="input" placeholder="https://api.openai.com" value="https://api.openai.com">
+            <input type="text" id="baseUrlInput" class="input" placeholder="https://api.openai.com" value="https://api.openai.com" autocomplete="off" spellcheck="false">
             <span class="input-hint">支持 OpenAI 官方或兼容中转站</span>
+            <!-- 实际请求地址预览: 用户常写错 /v1 或多余斜杠, 先让他看到真正会请求的 URL -->
+            <div class="url-preview" id="urlPreview"></div>
           </div>
           <div class="setting-card">
             <label class="label">API Key</label>
