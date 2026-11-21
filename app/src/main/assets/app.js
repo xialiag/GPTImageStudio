@@ -5132,6 +5132,16 @@ function initPrompts() {
   // switchTab('prompts') 时由 renderPrompts() 触发懒加载并渲染。
 }
 
+/** 焚决库容量检查(导入/获取/自建/批量生成共用) */
+const MAX_CUSTOM_PROMPTS = 800;
+function customPromptsFull() {
+  if (state.customPrompts.length >= MAX_CUSTOM_PROMPTS) {
+    showToast('焚决库已达上限 ' + MAX_CUSTOM_PROMPTS + ' 条，请先删除一些', 'warn');
+    return true;
+  }
+  return false;
+}
+
 function getAllPrompts() {
   // 用户库（含用户获取的预设副本 + 自建焚决）
   return state.customPrompts;
@@ -5266,6 +5276,7 @@ function acquirePrompt(id) {
     showToast('该焚决已在你的库中');
     return;
   }
+  if (customPromptsFull()) return;
   state.customPrompts.push({
     id: 'got-' + id,
     name: p.name,
@@ -5276,7 +5287,11 @@ function acquirePrompt(id) {
     source: p.source || 'preset',
     acquired: true,
   });
-  safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+  if (!safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts))) {
+    state.customPrompts.pop();   // 写失败就回滚, 避免内存与存储不一致
+    showToast('存储空间不足，无法添加', 'error');
+    return;
+  }
   renderPrompts();
   showToast('已获取「' + p.name + '」到我的库');
 }
@@ -5484,6 +5499,7 @@ function editPrompt(id) {
     const builtin = getAllPresets().find(x => x.id === id);
     if (!builtin) { showToast('焚决不存在', 'error'); return; }
     p = { id: 'edit-' + id, name: builtin.name, category: builtin.category, prompt: builtin.prompt, tags: (builtin.tags || []).slice(), builtin: false };
+    if (customPromptsFull()) return;   // 防超出上限
     state.customPrompts.push(p);
   }
   // 单窗口编辑: 名称 + 内容(多行)
@@ -5747,7 +5763,10 @@ async function doAiGenerate(topic, cat, count) {
     }
     if (!Array.isArray(list)) list = [list];
     const added = [];
-    list.slice(0, count).forEach(item => {
+    // 容量检查: 超出上限时只加剩余额度, 避免整批写完撑爆 localStorage
+    const room = Math.max(0, MAX_CUSTOM_PROMPTS - state.customPrompts.length);
+    if (room === 0) { showToast('焚决库已达上限 ' + MAX_CUSTOM_PROMPTS + ' 条', 'warn'); return; }
+    list.slice(0, Math.min(count, room)).forEach(item => {
       const id = 'ai-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
       state.customPrompts.push({
         id, name: item.name || topic, category: cat, prompt: item.prompt,
