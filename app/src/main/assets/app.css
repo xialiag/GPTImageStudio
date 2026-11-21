@@ -902,3 +902,11 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 .action-dock.dock-busy .btn-generate { display: none; }
 
 .cs-badge-no-edit { color: var(--fg-muted); }
+
+/* 日志页: <pre> 自身滚动即可, 外层 page-scroll 不要再滚(避免双层滚动条) */
+#page-logs.tab-page { overflow: hidden; }        /* 覆盖 .tab-page 的 overflow-y:auto */
+#page-logs.tab-page.active { display: block; }
+#page-logs .page-scroll { height: 100%; display: flex; flex-direction: column; overflow: hidden;
+  box-sizing: border-box; }
+#page-logs .log-toolbar { flex: 0 0 auto; }
+#page-logs .debug-log-view { flex: 1 1 auto; max-height: none; min-height: 0; overflow-y: auto; }
