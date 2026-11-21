@@ -49,7 +49,7 @@
 
   const CSS = [
 '#ce-overlay{position:fixed;inset:0;z-index:9999;display:none;flex-direction:column;',
-'  background:rgba(14,10,26,.93);backdrop-filter:blur(3px);color:var(--fg);',
+'  background:var(--bg);backdrop-filter:blur(3px);color:var(--fg);',
 '  font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;',
 '  -webkit-tap-highlight-color:transparent;}',
 '#ce-top{display:flex;align-items:center;gap:4px;height:46px;padding:0 8px;padding-top:var(--safe-top);',

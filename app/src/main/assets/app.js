@@ -1871,10 +1871,21 @@ function saveCurrentAsPreset() {
       background: state.background, moderation: state.moderation, inputFidelity: state.inputFidelity,
       outputCompression: state.outputCompression,
       taskType: state.taskType };
-    state.presets.push(preset);
+    // 同名则覆盖(避免列表里堆一堆同名预设分不清)
+    const dupIdx = state.presets.findIndex(function (x) { return x.name === name; });
+    const MAX_PRESETS = 20;
+    if (dupIdx >= 0) {
+      state.presets[dupIdx] = preset;
+      showToast('已覆盖同名预设「' + name + '」');
+    } else if (state.presets.length >= MAX_PRESETS) {
+      showToast('预设最多 ' + MAX_PRESETS + ' 个，请先删除一个', 'warn');
+      return;
+    } else {
+      state.presets.push(preset);
+      showToast('预设已保存');
+    }
     safeSetItem('gpt_presets', JSON.stringify(state.presets));
     renderPresets();
-    showToast('预设已保存');
   });
 }
 
@@ -1944,9 +1955,15 @@ function syncControlsFromState() {
 }
 
 function deletePreset(idx) {
-  state.presets.splice(idx, 1);
-  safeSetItem('gpt_presets', JSON.stringify(state.presets));
-  renderPresets();
+  const p = state.presets[idx];
+  if (!p) return;
+  // 与其它删除操作一致: 先确认(参数预设重建成本高, 误删要重新调配)
+  showConfirmDialog('删除预设', '确定删除预设「' + p.name + '」？', () => {
+    state.presets.splice(idx, 1);
+    safeSetItem('gpt_presets', JSON.stringify(state.presets));
+    renderPresets();
+    showToast('预设已删除');
+  });
 }
 
 function renderPresets() {
