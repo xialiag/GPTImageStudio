@@ -200,6 +200,24 @@ class ImageBridge(
         }
     }
 
+    /** 异步版保存 base64 图片到相册。同步版在 JS 线程上做 Base64 解码 + 写盘,
+     *  3MB 图约 200-500ms, 连续保存时明显卡顿。 */
+    @JavascriptInterface
+    fun saveImageAsync(requestId: String, base64Data: String, filename: String) {
+        fileIo.execute {
+            try {
+                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+                val mime = mimeOf(File(filename))
+                val ok = saveBytesToMediaStore(bytes, filename, mime) ||
+                    saveToAppDir(bytes, filename) != null
+                postResult(requestId, JSONObject().apply { put("result", ok) }.toString())
+            } catch (e: Exception) {
+                Log.e(TAG, "saveImageAsync failed", e)
+                postError(requestId, e.message ?: "save error")
+            }
+        }
+    }
+
     /** 按原始字节写 MediaStore(保留原格式/画质), 失败时删除 pending 条目避免图库孤儿 */
     private fun saveBytesToMediaStore(bytes: ByteArray, filename: String, mime: String): Boolean {
         return try {
@@ -402,19 +420,6 @@ class ImageBridge(
         }
     }
 
-    // ===== 自动落盘到应用私有目录(免权限, 生成即存) =====
-    @JavascriptInterface
-    fun saveToPrivateDir(base64Data: String, filename: String): String {
-        return try {
-            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
-            val file = saveToAppDir(bytes, filename) ?: return ""
-            Logger.i(TAG, "私有目录落盘: ${file.absolutePath}")
-            file.absolutePath
-        } catch (e: Exception) {
-            Log.e(TAG, "saveToPrivateDir failed", e)
-            ""
-        }
-    }
 
     // ===== 删除落盘文件(用户删除历史时) =====
     @JavascriptInterface
@@ -438,20 +443,6 @@ class ImageBridge(
         else -> "image/png"
     }
 
-    // 读取私有目录文件为 dataURL(历史页用, 避免 localStorage 存大 base64)
-    @JavascriptInterface
-    fun readSavedFile(path: String): String {
-        return try {
-            val f = File(path)
-            if (!f.exists()) return ""
-            val bytes = f.readBytes()
-            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            "data:${mimeOf(f)};base64,$b64"
-        } catch (e: Exception) {
-            Log.e(TAG, "readSavedFile failed", e)
-            ""
-        }
-    }
     // ===== 落盘/读图桥 =====
     fun release() {
         released = true   // 先置位: 之后任何 postResult/postError 直接丢弃, 不再碰已销毁的 WebView

@@ -3456,6 +3456,11 @@ function saveWithPermission(b64, name, src, isUrl) {
     if (isUrl) {
       const ok = NativeBridge.saveImageFromUrl(src, name);
       showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
+    } else if (NativeBridge.saveImageAsync) {
+      showToast('保存中，请稍候…');
+      bridgeInvoke('saveImageAsync', b64, name)
+        .then(function (ok) { showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error'); })
+        .catch(function (e) { showToast('保存失败: ' + e.message, 'error'); });
     } else {
       const ok = NativeBridge.saveImage(b64, name);
       showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
@@ -3500,6 +3505,12 @@ async function saveResultImage(btnOrSrc, ts) {
     if (hasNativeBridge()) {
       if (target === 'dir') {
         saveWithPermission(b64, name, src, false);
+      } else if (NativeBridge.saveImageAsync) {
+        // 异步: 主线程 Base64 解码 + 写盘会卡 200-500ms
+        showToast('保存中，请稍候…');
+        bridgeInvoke('saveImageAsync', b64, name)
+          .then(function (ok) { showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error'); })
+          .catch(function (e) { showToast('保存失败: ' + e.message, 'error'); });
       } else {
         const ok = NativeBridge.saveImage(b64, name);
         showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
