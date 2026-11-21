@@ -854,13 +854,16 @@ class ImageBridge(
     fun getDebugServerUrl(): String = DebugServer.getUrl()
 
     // JS 日志桥: 让 JS 侧的关键日志写入 Logger(DebugServer 可读)
+    // msg 必须截断: JS 侧偶发把整个响应体/状态对象塞进来, 单条几 MB 会同时撑大
+    // 内存里的日志队列(1000 条)与当天日志文件, 也会让 DebugServer 的 /logs 响应爆掉
     @JavascriptInterface
     fun log(level: String, tag: String, msg: String) {
+        val text = if (msg.length > 2000) msg.substring(0, 2000) + "…[截断 ${msg.length - 2000} 字符]" else msg
         when (level) {
-            "E" -> Logger.e(tag, msg)
-            "W" -> Logger.w(tag, msg)
-            "D" -> Logger.d(tag, msg)
-            else -> Logger.i(tag, msg)
+            "E" -> Logger.e(tag, text)
+            "W" -> Logger.w(tag, text)
+            "D" -> Logger.d(tag, text)
+            else -> Logger.i(tag, text)
         }
     }
 

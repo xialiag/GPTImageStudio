@@ -72,10 +72,13 @@ object Logger {
     fun e(tag: String, msg: String) = append("E", tag, msg, Log.ERROR)
 
     private fun append(level: String, tag: String, msg: String, lc: Int) {
-        val line = LogLine(seqGen.getAndIncrement(), timeFormat.get().format(System.currentTimeMillis()), level, tag, msg)
+        // 单条兜底截断: 1000 条 × 无上限的 msg 足以吃掉几十 MB 堆(JS 侧偶尔会把整个
+        // 响应体/state 塞进日志), 也会让当天 log 文件暴涨
+        val text = if (msg.length > 4000) msg.substring(0, 4000) + "…[截断 ${msg.length - 4000}]" else msg
+        val line = LogLine(seqGen.getAndIncrement(), timeFormat.get().format(System.currentTimeMillis()), level, tag, text)
         logs.addLast(line)
         while (logs.size > MAX_LOGS) logs.pollFirst()
-        Log.println(lc, "GPTImage/$tag", msg)
+        Log.println(lc, "GPTImage/$tag", text)
         // 队列满时丢弃而非阻塞调用线程(日志绝不能拖慢 UI)。
         // 但必须计数并在恢复后补一条警告, 否则排障时会分不清"没发生"和"丢了"。
         if (logDir != null) {
