@@ -1638,6 +1638,11 @@ function addCustomSize() {
     // 已存在则不重复添加
     const exists = state.customSizes.some(s => s.w === width && s.h === height);
     if (!exists) {
+      const MAX_CUSTOM_SIZES = 8;   // 尺寸栏容量有限, 过多会把布局撑坏
+      if (state.customSizes.length >= MAX_CUSTOM_SIZES) {
+        showToast('自定义尺寸最多 ' + MAX_CUSTOM_SIZES + ' 个，请先删除一个', 'warn');
+        return;
+      }
       state.customSizes.push({ w: width, h: height, ratio: ratio });
       safeSetItem('gpt_customSizes', JSON.stringify(state.customSizes));
     }
@@ -1657,6 +1662,12 @@ function setCustomSize(w, h) {
   state.size = w + 'x' + h;
   safeSetItem('gpt_size', state.size);
   document.querySelectorAll('.size-btn').forEach(b => b.classList.remove('active'));
+  // 给对应的自定义尺寸按钮加高亮(原来全清掉 active, 用户看不出当前选的是哪个)
+  const target = w + 'x' + h;
+  document.querySelectorAll('#customSizes .size-btn').forEach(function (b) {
+    b.classList.toggle('active', b.dataset.size === target);
+  });
+  syncSizeInput(target);
   showToast('尺寸: ' + w + '×' + h);
 }
 
@@ -1667,6 +1678,7 @@ function renderCustomSizes() {
   state.customSizes.forEach((s, i) => {
     const btn = document.createElement('button');
     btn.className = 'size-btn' + (state.size === (s.w + 'x' + s.h) ? ' active' : '');
+    btn.dataset.size = s.w + 'x' + s.h;   // 供 setCustomSize/syncParamControls 判断高亮
     btn.textContent = s.ratio;
     btn.title = s.w + '×' + s.h;
     btn.onclick = function() { setCustomSize(s.w, s.h); };
