@@ -2271,18 +2271,31 @@ async function __impl_reversePromptFromImage(img) {
 }
 
 // 切换生成图是否选中用于完善
-function toggleRefineSelect(btn, srcArg) {
-  // srcArg 由 resultAction 传入(DOM 里不再内联 base64), 兼容旧的 dataset.src 调用
-  const src = srcArg || (btn && btn.dataset ? btn.dataset.src : null);
-  if (!src) return;
-  const idx = state.refineSelected.indexOf(src);
+function toggleRefineSelect(el, srcArg) {
+  // refineSelected 存结果区索引(存完整 base64 会让每勾一张就复制一份 ~4MB 字符串)
+  const ri = el && el.dataset ? parseInt(el.dataset.ri, 10) : -1;
+  const key = (!isNaN(ri) && ri >= 0) ? ri : (srcArg || (el && el.dataset ? el.dataset.src : null));
+  if (key === null || key === undefined) return;
+  const idx = state.refineSelected.indexOf(key);
   let on;
   if (idx >= 0) { state.refineSelected.splice(idx, 1); on = false; }
-  else { state.refineSelected.push(src); on = true; }
-  btn.classList.toggle('on', on);
-  const item = btn.closest('.result-item');
+  else { state.refineSelected.push(key); on = true; }
+  if (el && el.classList) el.classList.toggle('on', on);
+  const item = el && el.closest ? el.closest('.result-item') : null;
   if (item) item.classList.toggle('refine-selected', on);
   updateRefineCount();
+}
+
+/** 把 refineSelected(索引或旧版 src) 统一解析成 src 数组 */
+function selectedResultSrcs() {
+  return state.refineSelected.map(function (k) {
+    if (typeof k === 'number') {
+      const img = _resultImages[k];
+      if (!img) return null;
+      return img.b64 ? ('data:image/' + (img.format || state.format) + ';base64,' + img.b64) : img.url;
+    }
+    return k;   // 兼容旧数据(直接存了 src)
+  }).filter(Boolean);
 }
 
 // ===== 填充人物特征: 根据参考图, 补/填充人物特征进现有提示词 =====
@@ -3381,7 +3394,7 @@ function resultAction(el, action) {
 function resultItemHTML(img, isEdit, idx) {
   const isVideo = img.kind === 'video';
   const src = isVideo ? img.url : (img.b64 ? `data:image/${state.format};base64,${img.b64}` : img.url);
-  const isSel = state.refineSelected.indexOf(src) >= 0;
+  const isSel = state.refineSelected.indexOf(idx) >= 0;
   const ri = idx;
   const mediaEl = isVideo
     ? `<video src="${src}" controls playsinline preload="metadata"></video>`
@@ -3437,8 +3450,7 @@ function appendResultImage(img, isEdit) {
   if (!grid) return;
   const idx = _resultImages.length;
   _resultImages.push(img);
-  const src = img.b64 ? `data:image/${state.format};base64,${img.b64}` : img.url;
-  const isSel = state.refineSelected.indexOf(src) >= 0;
+  const isSel = state.refineSelected.indexOf(idx) >= 0;
   const div = document.createElement('div');
   div.className = 'result-item' + (isSel ? ' refine-selected' : '');
   div.innerHTML = resultItemHTML(img, isEdit, idx);
@@ -3455,7 +3467,7 @@ function ensureResultToolbar() {
   const bar = document.createElement('div');
   bar.className = 'result-toolbar';
   bar.innerHTML = `
-      <button class="btn-sm btn-accent" onclick="refinePromptWithImage(state.refineSelected)" style="flex:1">用选中图完善提示词 (<span id="refineCount">0</span>)</button>
+      <button class="btn-sm btn-accent" onclick="refinePromptWithImage(selectedResultSrcs())" style="flex:1">用选中图完善提示词 (<span id="refineCount">0</span>)</button>
       <button class="btn-sm" onclick="openRefCompareAll()" style="flex:1">原图对比</button>`;
   area.appendChild(bar);
   updateRefineCount();
@@ -3471,8 +3483,7 @@ function displayResults(images, isEdit) {
   images.forEach(img => {
     const idx = _resultImages.length;
     _resultImages.push(img);
-    const src = img.b64 ? `data:image/${state.format};base64,${img.b64}` : img.url;
-    const isSel = state.refineSelected.indexOf(src) >= 0;
+    const isSel = state.refineSelected.indexOf(idx) >= 0;
     const div = document.createElement('div');
     div.className = 'result-item' + (isSel ? ' refine-selected' : '');
     div.innerHTML = resultItemHTML(img, isEdit, idx);
@@ -3486,7 +3497,7 @@ function displayResults(images, isEdit) {
     const bar = document.createElement('div');
     bar.className = 'result-toolbar';
     bar.innerHTML = `
-      <button class="btn-sm btn-accent" onclick="refinePromptWithImage(state.refineSelected)" style="flex:1">用选中图完善提示词 (<span id="refineCount">0</span>)</button>
+      <button class="btn-sm btn-accent" onclick="refinePromptWithImage(selectedResultSrcs())" style="flex:1">用选中图完善提示词 (<span id="refineCount">0</span>)</button>
       <button class="btn-sm" onclick="openRefCompareAll()" style="flex:1">原图对比</button>`;
     area.appendChild(bar);
     updateRefineCount();
@@ -3505,7 +3516,7 @@ function updateRefineCount() {
 
 // 结果区多张图 与 原图 分屏对比(用第一张生成图)
 function openRefCompareAll() {
-  const s = state.refineSelected[0];
+  const s = selectedResultSrcs()[0];
   if (!s) { const first = document.querySelector('.result-item img'); if (first) openRefCompare(first.src); else showToast('暂无生成图', 'error'); return; }
   openRefCompare(s);
 }
