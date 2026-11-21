@@ -3547,6 +3547,7 @@ function parseResponsesImageResponseRaw(resp, prompt) {
   if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
   const images = [];
   if (data.output) {
+    const respMime = respMimeOf(data, resp);
     for (const item of data.output) {
       if (item.type !== 'image_generation_call' || !item.result) continue;
       // item.result 可能是字符串(单张 b64/url) 或 数组(n 张, 每项可能是字符串或 {b64_json,url})
@@ -3554,10 +3555,10 @@ function parseResponsesImageResponseRaw(resp, prompt) {
       for (const v of vals) {
         if (!v) continue;
         if (typeof v === 'string') {
-          images.push({ b64: v, url: null, revised_prompt: item.revised_prompt || prompt });
+          images.push({ b64: v, url: null, mime: respMime, revised_prompt: item.revised_prompt || prompt });
         } else {
           // 对象: { b64_json|url }
-          images.push({ b64: v.b64_json || null, url: v.url || null, revised_prompt: item.revised_prompt || prompt });
+          images.push({ b64: v.b64_json || null, url: v.url || null, mime: respMime, revised_prompt: item.revised_prompt || prompt });
         }
       }
     }
@@ -3566,11 +3567,26 @@ function parseResponsesImageResponseRaw(resp, prompt) {
   return images;
 }
 
+/** 从响应里推断图片 mime: 优先 output_format 字段, 其次兜底当前设置 */
+function respMimeOf(data, resp) {
+  try {
+    const f = (data && (data.output_format || data.format))
+      || (resp && resp.headers && (resp.headers['content-type'] || resp.headers['Content-Type']));
+    if (typeof f === 'string') {
+      if (/jpe?g/i.test(f)) return 'image/jpeg';
+      if (/webp/i.test(f)) return 'image/webp';
+      if (/png/i.test(f)) return 'image/png';
+    }
+  } catch (e) {}
+  return 'image/' + (state.format || 'png');
+}
+
 // 纯解析 Images API 响应(不保存历史)
 function parseImagesResponseRaw(resp, prompt) {
   const data = parseRespJSON(resp);
   if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
   const images = [];
+  const respMime = respMimeOf(data, resp);
   if (data.data) {
     data.data.forEach(item => {
       // 一项可能是单张(b64_json/url) 或 多张数组(部分中转把 n 张折叠进一项)
@@ -3579,7 +3595,7 @@ function parseImagesResponseRaw(resp, prompt) {
       // 取该项能贡献的最大张数: 优先 b64, 否则 url
       const max = Math.max(b64s.length, urls.length);
       for (let i = 0; i < max; i++) {
-        images.push({ b64: b64s[i] || null, url: urls[i] || null, revised_prompt: item.revised_prompt || prompt });
+        images.push({ b64: b64s[i] || null, url: urls[i] || null, mime: respMime, revised_prompt: item.revised_prompt || prompt });
       }
     });
   }
@@ -3753,7 +3769,12 @@ function itemForPreview(idx) {
 
 function resultItemHTML(img, isEdit, idx) {
   const isVideo = img.kind === 'video';
-  const src = isVideo ? img.url : (img.b64 ? `data:image/${state.format};base64,${img.b64}` : img.url);
+  // 必须用这张图自己的 mime: 用户生成后如果把格式设置改掉, 用当前 state.format 会拼出
+  // 与实际字节不符的 data URL → 图片直接显示不出来(浏览器按错误类型解码)
+  const imgMime = img.mime || ('image/' + state.format);
+  // src 里含 API 返回的 url, 不转义的话 url 中的 " 可闭合属性注入 onerror=
+  const rawSrc = isVideo ? (img.url || '') : (img.b64 ? ('data:' + imgMime + ';base64,' + img.b64) : (img.url || ''));
+  const src = escapeHtml(rawSrc);   // escapeHtml 同时转义 " ' < > &, 在属性里也安全
   const isSel = state.refineSelected.indexOf(idx) >= 0;
   const ri = idx;
   const mediaEl = isVideo
@@ -4189,9 +4210,10 @@ function loadHistory() {
     div.className = 'history-item' + (isFav ? ' faved' : '');
     div.setAttribute('data-ts', item.timestamp);
     // 未读到图前不写空 src(空 src 会让浏览器把当前页面 URL 当成图片去加载)
-    const mediaSrc = src || '';
+    // 必须转义: src 可能来自 API 返回的 url, 未转义时 url 里的 " 可闭合属性注入 onerror=
+    const mediaSrc = escapeHtml(src || '');
     div.innerHTML = `
-      ${isVideo ? '<video src="' + src + '" controls playsinline preload="metadata"></video>' : '<img' + (mediaSrc ? ' src="' + mediaSrc + '"' : '') + ' alt="" loading="lazy">'}
+      ${isVideo ? '<video src="' + mediaSrc + '" controls playsinline preload="metadata"></video>' : '<img' + (mediaSrc ? ' src="' + mediaSrc + '"' : '') + ' alt="" loading="lazy">'}
       <span class="hi-badge ${item.isEdit ? 'edit' : (isVideo ? 'video' : 'gen')}">${isVideo ? '视频' : (item.isEdit ? '图生图' : '文生图')}</span>
       <div class="hi-prompt">${escapeHtml(item.prompt)}</div>
       <button class="hi-fav ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();toggleFavHistory(${favKey})" title="收藏">${favIcon}</button>
@@ -4323,7 +4345,7 @@ function renderRefHistory() {
       // 先缩略再进 DOM: 原图 dataURL 有数 MB, 20 张会占几十 MB
       makeRefThumb(src, 'image/png', function (thumb) {
         if (!div.isConnected) return;
-        div.innerHTML = '<img src="' + thumb + '" alt="参考图">'
+        div.innerHTML = '<img src="' + escapeHtml(thumb) + '" alt="参考图">'
           + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
       });
     };
