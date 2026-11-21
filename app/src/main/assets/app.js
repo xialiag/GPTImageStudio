@@ -4827,6 +4827,16 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     generate();
   }
+  // 对话框内 Enter 提交: 单行输入框/表单字段里回车应该等同点「确定」
+  // (textarea 里 Enter 是换行, 不拦截)
+  if (e.key === 'Enter' && !e.shiftKey) {
+    const dlgEl = document.getElementById('dialog');
+    if (dlgEl && !dlgEl.classList.contains('hidden')) {
+      const t = e.target;
+      const isMultiline = t && t.tagName === 'TEXTAREA';
+      if (!isMultiline) { e.preventDefault(); dialogOk(); return; }
+    }
+  }
   // Escape to close preview / dialog / compare
   if (e.key === 'Escape') {
     const dlg = document.getElementById('dialog');
