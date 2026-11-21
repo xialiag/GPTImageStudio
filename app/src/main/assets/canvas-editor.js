@@ -941,19 +941,10 @@
     nm.width = newW;
     nm.height = newH;
     const nctx = nm.getContext('2d');
-    if (old && old.width && old.height) {
-      draw(nctx, newW, newH, old);
-      // 蒙版是纯色标记, 变换后统一压成不透明红, 避免插值产生半透明脏边
-      try {
-        const id = nctx.getImageData(0, 0, newW, newH);
-        const d = id.data;
-        for (let i = 0; i < d.length; i += 4) {
-          if (d[i + 3] > 20) { d[i] = 255; d[i + 1] = 40; d[i + 2] = 40; d[i + 3] = 255; }
-          else { d[i + 3] = 0; }
-        }
-        nctx.putImageData(id, 0, 0);
-      } catch (e) {}
-    }
+    // 不做逐像素二值化: 4096² 的 getImageData 单次就 64MB, 加 putImageData 峰值 128MB,
+    // 在旋转/裁剪这种本来就很重的操作里很容易 OOM。三种变换都是整数像素映射(无缩放),
+    // drawImage 不会产生半透明脏边, 直接用即可。
+    if (old && old.width && old.height) draw(nctx, newW, newH, old);
     S.mask = nm;
   }
 
