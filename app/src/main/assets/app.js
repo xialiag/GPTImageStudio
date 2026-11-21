@@ -4689,22 +4689,25 @@ function showOptionDialog(title, options, onSelect) {
 function dialogOk() {
   if (!_dialogCb) return;
   const cb = _dialogCb;
-  _dialogCb = null;
-  closeDialog();
   if (cb.type === 'form') {
+    // 校验必须在关闭对话框之前: 原实现在校验前就 closeDialog + 清空 _dialogCb,
+    // 校验失败时对话框已关闭、用户填的主题/分类/数量全丢
     const topic = document.getElementById('dfTopic').value.trim();
     const cat = document.getElementById('dfCat').value;
-    const countStr = document.getElementById('dfCount').value;
-    const n = parseInt(countStr);
+    const n = parseInt(document.getElementById('dfCount').value, 10);
     if (!n || n < 1 || n > 20) { showToast('数量需为 1-20', 'error'); return; }
+    _dialogCb = null;
+    closeDialog();
     doAiGenerate(topic || '元气可爱甜美少女', cat, n);
     return;
   }
   if (cb.type === 'edit') {
-    // 编辑焚决单窗口: 名称 + 内容
+    // 编辑焚决单窗口: 名称 + 内容(同样先校验再关闭)
     const name = document.getElementById('efName').value.trim();
     const prompt = document.getElementById('efPrompt').value.trim();
     if (!prompt) { showToast('内容不能为空', 'error'); return; }
+    _dialogCb = null;
+    closeDialog();
     if (name) cb.p.name = name;
     cb.p.prompt = prompt;
     safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
