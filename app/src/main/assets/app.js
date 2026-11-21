@@ -1308,7 +1308,22 @@ function loadSettings() {
   if (ip0 && !localStorage.getItem('gpt_paramsCollapsed')) ip0.classList.add('open');
   const ph0 = document.querySelector('.param-header');
   if (ph0 && ip0 && ip0.classList.contains('open')) ph0.classList.add('open');
-  // 恢复上次的任务类型(图像/视频): 不恢复的话重启后永远回到图像, 而视频参数却还是上次的
+    // 历史瘦身(一次性): 旧记录可能把整张图的 b64 存在 localStorage 里, 已落盘的直接删 b64
+  // 否则几条历史就能把 5MB 配额塞满, 之后所有保存都会静默失败
+  try {
+    const raw = localStorage.getItem('gpt_history');
+    if (raw && raw.length > 400 * 1024 && /"b64"/.test(raw)) {
+      const hist = JSON.parse(raw);
+      let changed = false;
+      hist.forEach(function (h) { if (h && h.savedPath && h.b64) { delete h.b64; changed = true; } });
+      if (changed) {
+        localStorage.setItem('gpt_history', JSON.stringify(hist));
+        jsLog('I', 'History', '历史瘦身: 已清除仍带 b64 的落盘记录');
+      }
+    }
+  } catch (e) { jsLog('W', 'History', '历史瘦身失败: ' + e.message); }
+
+// 恢复上次的任务类型(图像/视频): 不恢复的话重启后永远回到图像, 而视频参数却还是上次的
   const savedTaskType = localStorage.getItem('gpt_taskType');
   if (savedTaskType === 'video' || savedTaskType === 'image') {
     try { setTaskType(savedTaskType, false); } catch (e) {}
