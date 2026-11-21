@@ -1619,8 +1619,17 @@ function setFidelity(btn) {
 }
 
 function setOutputCompression(val) {
-  state.outputCompression = val;
-  safeSetItem('gpt_outputCompression', val);
+  // 0-100 整数; 非法值清空(不传该参数), 避免 parseInt('abc')=NaN 发给上游
+  const raw = String(val || '').trim();
+  let v = '';
+  if (raw !== '') {
+    const n = parseInt(raw, 10);
+    if (!isNaN(n)) v = String(Math.max(0, Math.min(100, n)));
+  }
+  state.outputCompression = v;
+  safeSetItem('gpt_outputCompression', v);
+  const el = document.getElementById('compressionInput');
+  if (el && el.value !== v) el.value = v;   // 回写规范化后的值, 让用户看到实际生效的数值
 }
 
 function setUserIdentifier(val) {
@@ -3023,7 +3032,7 @@ function buildVideoBody(prompt, driver) {
       break;
   }
   if (state.requestPolicy === 'relay') {
-    if (state.seed) body.seed = parseInt(state.seed);
+    const _sd = safeSeed(); if (_sd !== null) body.seed = _sd;
     if (state.negativePrompt) body.negative_prompt = state.negativePrompt;
   }
   return body;
@@ -3188,7 +3197,7 @@ function buildResponsesImageBody(prompt, extra) {
   if (state.quality && state.quality !== 'auto') body.tools[0].quality = state.quality;
   applyAdvancedParams(body.tools[0]);
   if (state.requestPolicy === 'relay') {
-    if (state.seed) body.tools[0].seed = parseInt(state.seed);
+    const _sd2 = safeSeed(); if (_sd2 !== null) body.tools[0].seed = _sd2;
     if (state.negativePrompt) body.tools[0].negative_prompt = state.negativePrompt;
     if (shouldSendStyle()) body.tools[0].style = state.style;
   }
@@ -3211,7 +3220,7 @@ async function generateImageViaImagesAPI(prompt, onImage) {
   // Auto 质量: 不传 quality, 交给上游; 否则按选择传
   if (state.quality && state.quality !== 'auto') body.quality = state.quality;
   if (state.requestPolicy === 'relay') {
-    if (state.seed) body.seed = parseInt(state.seed);
+    const _sd = safeSeed(); if (_sd !== null) body.seed = _sd;
     if (state.negativePrompt) body.negative_prompt = state.negativePrompt;
     if (shouldSendStyle()) body.style = state.style;
   }
@@ -3306,7 +3315,7 @@ function buildResponsesEditBody(prompt) {
   if (state.maskB64) body.tools[0].mask = `data:image/png;base64,${state.maskB64}`;
   applyAdvancedParams(body.tools[0]);
   if (state.requestPolicy === 'relay') {
-    if (state.seed) body.tools[0].seed = parseInt(state.seed);
+    const _sd2 = safeSeed(); if (_sd2 !== null) body.tools[0].seed = _sd2;
     if (state.negativePrompt) body.tools[0].negative_prompt = state.negativePrompt;
     if (shouldSendStyle()) body.tools[0].style = state.style;
   }
@@ -3334,7 +3343,7 @@ async function generateEditViaImagesAPI(prompt, onImage) {
   if (state.outputCompression && state.outputCompression !== '') fields.output_compression = String(parseInt(state.outputCompression));
   if (state.userIdentifier && state.userIdentifier.trim()) fields.user = state.userIdentifier.trim();
   if (state.requestPolicy === 'relay') {
-    if (state.seed) fields.seed = String(parseInt(state.seed));
+    const _sd3 = safeSeed(); if (_sd3 !== null) fields.seed = String(_sd3);
     if (state.negativePrompt) fields.negative_prompt = state.negativePrompt;
     if (shouldSendStyle()) fields.style = state.style;
   }
@@ -3366,6 +3375,13 @@ async function generateEditViaImagesAPI(prompt, onImage) {
 }
 
 // ===== 公共工具 =====
+/** 解析种子: 非法/空返回 null(调用方据此决定是否发送), 合法返回整数 */
+function safeSeed() {
+  if (state.seed === '' || state.seed === null || state.seed === undefined) return null;
+  const n = parseInt(state.seed, 10);
+  return isNaN(n) ? null : n;
+}
+
 
 /** 按模型规整尺寸: dall-e-3 只接受 3 个固定枚举, 其它模型原样返回用户选择。
  *  不做这层会把 1024x1536 发给 dall-e-3 → 400 */
