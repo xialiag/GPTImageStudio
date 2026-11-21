@@ -4536,7 +4536,12 @@ function getAllPresets() {
 }
 
 // 从 NativeBridge 加载预设焚决数据 (fenjue.json, 不硬编码)
+// 焚决预设(150KB JSON)同步读取耗时 40-100ms: 只在首次进入焚决页时加载,
+// 不要放在 DOMContentLoaded 关键路径上拖慢首屏
+let _presetPromptsLoaded = false;
 function loadPresetPrompts() {
+  if (_presetPromptsLoaded) return;
+  _presetPromptsLoaded = true;
   try {
     if (typeof NativeBridge !== 'undefined' && NativeBridge.loadFenjuePresets) {
       const raw = NativeBridge.loadFenjuePresets();
@@ -4552,14 +4557,15 @@ function loadPresetPrompts() {
 }
 
 function initPrompts() {
-  loadPresetPrompts();
+  // 焚决数据在首次进入焚决页时才加载(见 renderPrompts)
   try {
     state.customPrompts = JSON.parse(localStorage.getItem('gpt_customPrompts') || '[]');
   } catch { state.customPrompts = []; }
   state.promptCat = localStorage.getItem('gpt_promptCat') || 'all';
   state.promptLibView = localStorage.getItem('gpt_promptLibView') || 'preset';
   renderAiPreset();
-  renderPrompts();
+  // 不在这里 renderPrompts(): 那会立刻同步读 150KB 焚决数据, 拖慢首屏。
+  // switchTab('prompts') 时由 renderPrompts() 触发懒加载并渲染。
 }
 
 function getAllPrompts() {
@@ -4595,6 +4601,7 @@ function setPromptCat(key) {
 
 // 渲染焚决列表 (预设库 / 我的库)
 function renderPrompts() {
+  loadPresetPrompts();   // 懒加载: 首次进焚决页才读 150KB 预设
   renderCategories();
   const list = document.getElementById('promptList');
   const total = document.getElementById('promptTotal');
