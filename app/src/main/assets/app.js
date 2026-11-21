@@ -2240,12 +2240,13 @@ function removeRefImage(idx) {
  *  且每次重渲染都重新解码。缩略图只有几十 KB。失败时回退原图。 */
 const _refThumbCache = new Map();   // b64 前 64 字符 → dataURL
 function makeRefThumb(b64, mime, cb) {
-  // key 用长度 + 首尾片段: 只用前缀会让同前缀的不同图撞键
+  // 支持传入完整 dataURL(路径读图的结果)或纯 base64
   const B = b64 || '';
+  const isDataUrl = B.startsWith('data:');
   const key = B.length + '|' + B.slice(0, 32) + '|' + B.slice(-32);
   if (_refThumbCache.has(key)) { cb(_refThumbCache.get(key)); return; }
   const img = new Image();
-  const full = 'data:' + (mime || 'image/png') + ';base64,' + b64;
+  const full = isDataUrl ? B : ('data:' + (mime || 'image/png') + ';base64,' + B);
   img.onload = function () {
     try {
       const MAX = 200;
@@ -4145,8 +4146,17 @@ function renderRefHistory() {
     const path = item && item.savedPath;
     const paint = function(src) {
       if (!div.isConnected) return;
-      div.innerHTML = (src ? '<img src="' + src + '" alt="参考图">' : '<div class="ref-history-placeholder">无图</div>')
-        + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
+      if (!src) {
+        div.innerHTML = '<div class="ref-history-placeholder">无图</div>'
+          + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
+        return;
+      }
+      // 先缩略再进 DOM: 原图 dataURL 有数 MB, 20 张会占几十 MB
+      makeRefThumb(src, 'image/png', function (thumb) {
+        if (!div.isConnected) return;
+        div.innerHTML = '<img src="' + thumb + '" alt="参考图">'
+          + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
+      });
     };
     div.innerHTML = '<div class="ref-history-placeholder">加载中…</div>'
       + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
