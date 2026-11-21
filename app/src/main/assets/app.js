@@ -708,12 +708,18 @@ function modelBadges(id) {
   const eps = (m.supported_endpoint_types || []).join('|');
   const tags = (m.tags || '');
   const out = [];
-  if (/image.?edit|编辑|inpaint|edit/i.test(eps) || /mj_inpaint|mj_blend|kling-omni/.test(id)) out.push({ t: '图生图', k: 'edit' });
+  const supportsEdit = /image.?edit|编辑|inpaint|edit/i.test(eps) || /mj_inpaint|mj_blend|kling-omni/.test(id);
+  if (supportsEdit) out.push({ t: '图生图', k: 'edit' });
   if (/异步/.test(tags) || /MJ/.test(eps) || /异步/.test(eps)) out.push({ t: '异步', k: 'async' });
   if (/i2v|image2video/i.test(id) || /i2v/.test(id)) out.push({ t: '图生视频', k: 'i2v' });
   if (/t2v/i.test(id)) out.push({ t: '文生视频', k: 't2v' });
   if (/fast|flash|turbo|lite/i.test(id)) out.push({ t: '快', k: 'fast' });
   if (/pro|max|ultra/i.test(id)) out.push({ t: '旗舰', k: 'pro' });
+  // 纯文生图: 明确标注, 避免用户上传参考图后才发现不支持(放最后, 不与其它徽标抢位)
+  const isVideoish = /video|i2v|t2v|seedance|veo|sora|kling|wan|vidu|hailuo|pixverse/.test(eps + '|' + id);
+  if (!supportsEdit && !isVideoish && /绘画|image/i.test(tags + '|' + eps)) {
+    out.push({ t: '仅文生图', k: 'no-edit' });
+  }
   return out.slice(0, 3);
 }
 

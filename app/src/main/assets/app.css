@@ -900,3 +900,5 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 .action-dock.dock-busy { padding: 6px 12px; background: var(--bg-surface); }
 .action-dock.dock-busy .gen-status { margin-bottom: 0; }
 .action-dock.dock-busy .btn-generate { display: none; }
+
+.cs-badge-no-edit { color: var(--fg-muted); }
