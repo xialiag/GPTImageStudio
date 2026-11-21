@@ -1632,12 +1632,36 @@ function simplifyRatio(w, h) {
 function gcd(a, b) { return b ? gcd(b, a % b) : a; }
 
 // ===== AI 优化提示词 (使用焚决生成的独立 LLM 配置) =====
+// ===== AI 辅助任务的统一守卫 =====
+// 这些任务(优化/反推/姿态/焚烧)都要调外部 LLM, 耗时 5-30s。
+// 没有守卫时用户会连点多次 → 重复请求、重复计费、结果互相覆盖。
+let _aiTaskRunning = null;
+/**
+ * @param {string} name 任务中文名(用于提示)
+ * @param {Function} fn 实际工作函数
+ */
+async function runAiTask(name, fn) {
+  if (_aiTaskRunning) {
+    showToast('「' + _aiTaskRunning + '」正在进行中，请稍候', 'warn');
+    return null;
+  }
+  _aiTaskRunning = name;
+  document.body.classList.add('ai-busy');
+  try {
+    return await fn();
+  } finally {
+    _aiTaskRunning = null;
+    document.body.classList.remove('ai-busy');
+  }
+}
+
 async function optimizePrompt() {
   const el = document.getElementById('promptInput');
   const prompt = el.value.trim();
   if (!prompt) { showToast('请输入提示词', 'error'); return; }
   const cfg = getLlmConfig();
   if (!cfg.apiKey) { showToast('请先配置焚决生成的 LLM API Key', 'error'); return; }
+  return runAiTask('AI 优化提示词', async function () {
   showToast('正在优化提示词...');
   try {
     const url = apiUrl(cfg.baseUrl, '/chat/completions');
@@ -1664,6 +1688,7 @@ async function optimizePrompt() {
   } catch (e) {
     showToast('优化失败: ' + e.message, 'error');
   }
+  });
 }
 
 // ===== 提示词历史 =====
@@ -2138,7 +2163,21 @@ function reversePromptFromRef() {
   pickSingleImage(function(img) { reversePromptFromImage(img); });
 }
 
-async function reversePromptFromImage(img) {
+// 以上 4 个 AI 任务的守卫入口(防止连点重复请求、重复计费)
+function reversePromptFromImage(img) {
+  return runAiTask('反推提示词', function () { return __impl_reversePromptFromImage(img); });
+}
+function fillFeaturesFromRef() {
+  return runAiTask('填充特征', function () { return __impl_fillFeaturesFromRef(); });
+}
+function reversePoseFromImage(img) {
+  return runAiTask('姿态反推', function () { return __impl_reversePoseFromImage(img); });
+}
+function refinePromptWithImage(btn) {
+  return runAiTask('完善提示词', function () { return __impl_refinePromptWithImage(btn); });
+}
+
+async function __impl_reversePromptFromImage(img) {
   if (!img || !img.b64) { showToast('未选择图片', 'error'); return; }
   const promptInput = document.getElementById('promptInput');
   const cur = promptInput ? promptInput.value.trim() : '';
@@ -2234,7 +2273,7 @@ function toggleRefineSelect(btn) {
 }
 
 // ===== 填充人物特征: 根据参考图, 补/填充人物特征进现有提示词 =====
-async function fillFeaturesFromRef() {
+async function __impl_fillFeaturesFromRef() {
   if (!state.references.length) { showToast('请先上传参考图', 'error'); return; }
   if (!state.visionModel) { showToast('请先在设置中配置视觉模型', 'error'); return; }
   if (!state.visionApiKey) { showToast('请先配置视觉模型 API Key', 'error'); return; }
@@ -2317,7 +2356,7 @@ function pickSingleImage(onPicked) {
   }
 }
 
-async function reversePoseFromImage(img) {
+async function __impl_reversePoseFromImage(img) {
   if (!img || !img.b64) { showToast('未选择图片', 'error'); return; }
   const promptInput = document.getElementById('promptInput');
   const cur = promptInput ? promptInput.value.trim() : '';
@@ -2379,7 +2418,7 @@ async function reversePoseFromImage(img) {
 }
 
 // ===== 完善反推提示词: 用当前生成图 + 参考原图 给反推 LLM 对比差异, 输出完善后提示词 =====
-async function refinePromptWithImage(btn) {
+async function __impl_refinePromptWithImage(btn) {
   // 校验视觉模型配置
   if (!state.visionModel) { showToast('请先在设置中配置视觉模型', 'error'); return; }
   if (!state.visionApiKey) { showToast('请先配置视觉模型 API Key', 'error'); return; }

@@ -869,3 +869,15 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 /* 不受支持的模型(MJ 异步任务等): 标灰但保留可选, 方便用户看到全貌 */
 .cs-option.unsupported .cs-opt-name { color: var(--fg-muted); }
 .cs-badge-no { color: var(--error) !important; }
+
+/* ===== AI 任务进行中: 顶部细进度条 + 工具按钮降透明 ===== */
+body.ai-busy::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 700;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  background-size: 50% 100%; background-repeat: no-repeat;
+  animation: aiBusySlide 1.1s linear infinite; }
+@keyframes aiBusySlide { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+body.ai-busy .ta-tool,
+body.ai-busy .ref-tool,
+body.ai-busy .prompt-get,
+body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { body.ai-busy::before { animation: none; background: var(--accent); } }
