@@ -2271,8 +2271,10 @@ async function __impl_reversePromptFromImage(img) {
 }
 
 // 切换生成图是否选中用于完善
-function toggleRefineSelect(btn) {
-  const src = btn.dataset.src;
+function toggleRefineSelect(btn, srcArg) {
+  // srcArg 由 resultAction 传入(DOM 里不再内联 base64), 兼容旧的 dataset.src 调用
+  const src = srcArg || (btn && btn.dataset ? btn.dataset.src : null);
+  if (!src) return;
   const idx = state.refineSelected.indexOf(src);
   let on;
   if (idx >= 0) { state.refineSelected.splice(idx, 1); on = false; }
@@ -3354,23 +3356,45 @@ function autoSaveImage(img) {
 }
 
 // ===== 结果展示 =====
-function resultItemHTML(img, isEdit) {
+// 结果图存这里, DOM 只放索引。原实现把同一张图的 base64(~4MB) 复制进 7 个 data-src 属性,
+// n=4 时 ≈112MB 纯字符串, 是"生成完卡顿/闪退"的重要来源。
+// 该数组由 appendResultImage 维护; 读图/保存/编辑等操作一律通过索引取。
+let _resultImages = [];
+
+/** 结果区按钮统一入口: 从 data-ri 索引取图, 再按 action 分派 */
+function resultAction(el, action) {
+  const i = parseInt(el && el.dataset ? el.dataset.ri : '-1', 10);
+  const img = _resultImages[i];
+  if (!img) { showToast('图片数据已失效', 'error'); return; }
+  const src = img.b64 ? ('data:image/' + (img.format || state.format) + ';base64,' + img.b64) : img.url;
+  switch (action) {
+    case 'copy': copyImageSrc(src); break;
+    case 'edit': openEditor(src, img.prompt || state.lastGeneratePrompt || ''); break;
+    case 'saveGallery': saveResultImage({ dataset: { src: src, target: 'gallery', kind: img.kind || 'image', ref: img.refSavedPath || state.lastEditRefSavedPath || '' } }); break;
+    case 'saveDir': saveResultImage({ dataset: { src: src, target: 'dir', kind: img.kind || 'image' } }); break;
+    case 'refine': refinePromptWithImage(src); break;
+    case 'compare': openRefCompare({ dataset: { src: src, ref: img.refSavedPath || state.lastEditRefSavedPath || '' } }); break;
+    case 'refineSelect': toggleRefineSelect(el, src); break;
+  }
+}
+
+function resultItemHTML(img, isEdit, idx) {
   const isVideo = img.kind === 'video';
   const src = isVideo ? img.url : (img.b64 ? `data:image/${state.format};base64,${img.b64}` : img.url);
   const isSel = state.refineSelected.indexOf(src) >= 0;
-  const refForImg = img.refSavedPath || state.lastEditRefSavedPath || '';
+  const ri = idx;
   const mediaEl = isVideo
     ? `<video src="${src}" controls playsinline preload="metadata"></video>`
     : `<img src="${src}" alt="生成结果" loading="lazy">`;
   const imgOnlyActions = isVideo ? '' : `
-        <button class="btn-sm" onclick="copyImageToClipboard(this)" data-src="${src}">
+        <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'copy')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <rect x="9" y="9" width="13" height="13" rx="2"/>
             <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
           </svg>
           复制
         </button>
-        <button class="btn-sm" onclick="openEditor(this)" data-src="${src}" data-prompt="${(state.lastGeneratePrompt || '').replace(/"/g, '&quot;')}">
+        <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'edit')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
             <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
@@ -3379,27 +3403,27 @@ function resultItemHTML(img, isEdit) {
         </button>`;
   return `
       ${mediaEl}
-      ${isEdit ? `<button class="refine-check ${isSel ? 'on' : ''}" onclick="toggleRefineSelect(this)" data-src="${src}" title="勾选用于「完善提示词」">✓</button>` : ''}
+      ${isEdit ? `<button class="refine-check ${isSel ? 'on' : ''}" data-ri="${ri}" onclick="resultAction(this,'refineSelect')" title="勾选用于「完善提示词」">✓</button>` : ''}
       <div class="result-actions">
-        <button class="btn-sm btn-accent" onclick="saveResultImage(this)" data-src="${src}" data-target="gallery" data-ref="${refForImg}" data-kind="${isVideo ? 'video' : 'image'}" title="保存到相册">
+        <button class="btn-sm btn-accent" data-ri="${ri}" onclick="resultAction(this,'saveGallery')" title="保存到相册">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
         </button>
-        <button class="btn-sm" onclick="saveResultImage(this)" data-src="${src}" data-target="dir" data-kind="${isVideo ? 'video' : 'image'}" title="保存到指定目录">
+        <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'saveDir')" title="保存到指定目录">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
           </svg>
           目录
         </button>
         ${imgOnlyActions}
-        ${isEdit ? `<button class="btn-sm" onclick="refinePromptWithImage(this)" data-src="${src}" title="用此图与原图对比，完善反推提示词">
+        ${isEdit ? `<button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'refine')" title="用此图与原图对比，完善反推提示词">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="13" height="13"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
           完善提示词
         </button>
-        <button class="btn-sm" onclick="openRefCompare(this)" data-src="${src}" data-ref="${refForImg}" title="生成图与原图分屏对比查看">
+        <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'compare')" title="生成图与原图分屏对比查看">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="13" height="13"><path d="M12 3v18"/><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
           原图对比
         </button>` : ''}
@@ -3411,11 +3435,13 @@ function appendResultImage(img, isEdit) {
   const grid = document.getElementById('resultGrid');
   const area = document.getElementById('resultArea');
   if (!grid) return;
+  const idx = _resultImages.length;
+  _resultImages.push(img);
   const src = img.b64 ? `data:image/${state.format};base64,${img.b64}` : img.url;
   const isSel = state.refineSelected.indexOf(src) >= 0;
   const div = document.createElement('div');
   div.className = 'result-item' + (isSel ? ' refine-selected' : '');
-  div.innerHTML = resultItemHTML(img, isEdit);
+  div.innerHTML = resultItemHTML(img, isEdit, idx);
   grid.appendChild(div);
   // 图生图结果区加 tool bar(勾选完善/原图对比)
   if (isEdit) ensureResultToolbar();
@@ -3440,15 +3466,16 @@ function displayResults(images, isEdit) {
   const grid = document.getElementById('resultGrid');
   const area = document.getElementById('resultArea');
   grid.innerHTML = '';
+  _resultImages = [];   // 重新开始一批结果: 索引从头计
 
   images.forEach(img => {
+    const idx = _resultImages.length;
+    _resultImages.push(img);
     const src = img.b64 ? `data:image/${state.format};base64,${img.b64}` : img.url;
     const isSel = state.refineSelected.indexOf(src) >= 0;
-    // 记录本张生成图用的参考原图(生成时落盘路径), 供"原图对比"精确匹配
-    const refForImg = img.refSavedPath || state.lastEditRefSavedPath || '';
     const div = document.createElement('div');
     div.className = 'result-item' + (isSel ? ' refine-selected' : '');
-    div.innerHTML = resultItemHTML(img, isEdit);
+    div.innerHTML = resultItemHTML(img, isEdit, idx);
 
     grid.appendChild(div);
   });
