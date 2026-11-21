@@ -3286,11 +3286,18 @@ async function generateImageViaResponsesAPI(prompt, onImage) {
     const body = buildResponsesImageBody(prompt, null);
     jobs.push(apiRequest(url, 'POST', apiJsonHeaders(), body));
   }
-  const resps = await Promise.all(jobs);
+  // 逐张捕获失败: n>1 时一张出错(限流/内容审核/超时)不能把已成功的图一起丢掉
+  const resps = await Promise.all(jobs.map(function (p) { return p.catch(function (e) { return { __err: e }; }); }));
   const all = [];
+  const errors = [];
   // 每张完成即回调 onImage(先落盘历史, 后逐张展示)
-  resps.forEach(resp => { parseResponsesImageResponseRaw(resp, prompt).forEach(im => { all.push(im); onImage && onImage(im); }); });
-  if (all.length === 0) throw new Error('未获取到生成的图片');
+  resps.forEach(resp => {
+    if (!resp || resp.__err) { errors.push(resp && resp.__err ? (resp.__err.message || '' + resp.__err) : 'request failed'); return; }
+    try { parseResponsesImageResponseRaw(resp, prompt).forEach(im => { all.push(im); onImage && onImage(im); }); }
+    catch (e) { errors.push(e.message || String(e)); }
+  });
+  if (all.length === 0) throw new Error(errors.length ? (errors[0] || '未获取到生成的图片') : '未获取到生成的图片');
+  if (errors.length) showToast('部分生成失败（' + errors.length + '/' + count + '）：' + errors[0], 'warn');
   await saveImagesHistory(all, prompt, false);
   return all;
 }
@@ -3396,10 +3403,16 @@ async function generateEditViaResponsesAPI(prompt, onImage) {
   for (let i = 0; i < count; i++) {
     jobs.push(apiRequest(url, 'POST', apiJsonHeaders(), buildResponsesEditBody(prompt)));
   }
-  const resps = await Promise.all(jobs);
+  const resps = await Promise.all(jobs.map(function (p) { return p.catch(function (e) { return { __err: e }; }); }));
   const all = [];
-  resps.forEach(resp => { parseResponsesImageResponseRaw(resp, prompt).forEach(im => { all.push(im); onImage && onImage(im); }); });
-  if (all.length === 0) throw new Error('未获取到生成的图片');
+  const errors = [];
+  resps.forEach(resp => {
+    if (!resp || resp.__err) { errors.push(resp && resp.__err ? (resp.__err.message || '' + resp.__err) : 'request failed'); return; }
+    try { parseResponsesImageResponseRaw(resp, prompt).forEach(im => { all.push(im); onImage && onImage(im); }); }
+    catch (e) { errors.push(e.message || String(e)); }
+  });
+  if (all.length === 0) throw new Error(errors.length ? (errors[0] || '未获取到生成的图片') : '未获取到生成的图片');
+  if (errors.length) showToast('部分生成失败（' + errors.length + '/' + count + '）：' + errors[0], 'warn');
   await saveImagesHistory(all, prompt, true);
   return all;
 }
