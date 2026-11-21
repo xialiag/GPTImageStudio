@@ -2667,6 +2667,8 @@ async function generate() {
   status.classList.remove('hidden');
   statusText.textContent = '正在连接 API...';
   updateTaskStatus('正在连接 API...', 'running');
+  // 快照本次生成实际使用的参数(用户在生成期间改参数不影响本次记录)
+  state._genParams = snapshotGenParams();
   resultArea.classList.add('hidden');
   // 新一轮生成: 清空上一轮的结果(原来只 hidden 不清空, 每次生成都往旧结果后面追加,
   // 多次生成后结果区堆几百张图, DOM/内存持续增长)
@@ -2728,6 +2730,7 @@ async function generate() {
     restoreGenerateBtnLabel();
     status.classList.add('hidden');
     syncDockVisibility();
+    state._genParams = null;   // 本次结束, 后续保存走实时值
   }
 }
 
@@ -3365,13 +3368,23 @@ function parseImagesResponseRaw(resp, prompt) {
 }
 
 // 统一保存生成历史 (异步落盘, 不阻塞 UI)
-async function saveImagesHistory(images, prompt, isEdit) {
+// 生成开始时快照参数: 否则用户在生成期间改了尺寸/模型, 历史里记的就是"新值"而非本次真实参数
+function snapshotGenParams() {
+  return {
+    size: state.size, quality: state.quality, model: state.model,
+    format: state.format, seed: state.seed, style: state.style,
+  };
+}
+
+async function saveImagesHistory(images, prompt, isEdit, paramSnap) {
+  // 优先用生成开始时快照的参数(state._genParams), 避免生成期间用户改参数导致历史记录失真
+  const p = paramSnap || state._genParams || snapshotGenParams();
   for (const img of (images || [])) {
     await saveToHistory({
       prompt, revisedPrompt: img.revised_prompt, b64: img.b64, url: img.url,
       kind: img.kind || 'image', duration: img.duration,
-      size: state.size, quality: state.quality, model: state.model,
-      format: state.format, seed: state.seed, style: state.style,
+      size: p.size, quality: p.quality, model: p.model,
+      format: p.format, seed: p.seed, style: p.style,
       timestamp: Date.now(), isEdit: !!isEdit,
     });
   }
