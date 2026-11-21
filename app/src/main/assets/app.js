@@ -2003,11 +2003,22 @@ function setHistoryMode(mode) {
 // ===== 历史导入/导出 =====
 function exportHistory() {
   const history = getHistory();
-  const blob = new Blob([JSON.stringify(history, null, 2)], { type: 'application/json' });
+  const json = JSON.stringify(history, null, 2);
+  const name = 'GPTImage_history_' + Date.now() + '.json';
+  // WebView 里 <a download>+blob 在 file:// 下不会真正落盘(未实现 setDownloadListener),
+  // 必须走原生写文件, 否则用户看到"已导出"但文件根本不存在
+  if (hasNativeBridge() && NativeBridge.exportTextFile) {
+    let path = '';
+    try { path = NativeBridge.exportTextFile(name, json, 'application/json') || ''; } catch (e) {}
+    showToast(path ? '已导出到 ' + path : '导出失败', path ? 'ok' : 'error');
+    return;
+  }
+  // 浏览器环境: 原方案
+  const blob = new Blob([json], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'GPTImage_history_' + Date.now() + '.json';
+  a.download = name;
   a.click();
   URL.revokeObjectURL(url);
   showToast('历史已导出');
@@ -2033,9 +2044,18 @@ function importHistory() {
           seen.add(h.timestamp);
           deduped.push(h);
         });
-        safeSetItem('gpt_history', JSON.stringify(deduped.slice(0, 500)));
+        // 上限与 saveToHistory 一致(120): 存 500 条会让 localStorage 更快超配额
+        const trimmed = deduped.slice(0, 120);
+        if (!safeSetItem('gpt_history', JSON.stringify(trimmed))) {
+          showToast('导入失败：存储空间不足', 'error');
+          return;
+        }
+        // 实际新进历史条数(去重 + 截断后)
+        const beforeTs = new Set(existing.map(h => h.timestamp));
+        const added = trimmed.filter(h => !beforeTs.has(h.timestamp)).length;
+        const overflow = deduped.length > 120;
         loadHistory();
-        showToast('已导入 ' + data.length + ' 条记录');
+        showToast('已导入 ' + added + ' 条记录' + (overflow ? '（超出上限部分已丢弃）' : ''));
       } catch (err) {
         showToast('导入失败: ' + err.message, 'error');
       }
@@ -5366,11 +5386,19 @@ async function doAiGenerate(topic, cat, count) {
 // 导出焚决 (JSON)
 function exportPrompts() {
   const all = getAllPrompts();
-  const blob = new Blob([JSON.stringify(all, null, 2)], { type: 'application/json' });
+  const json = JSON.stringify(all, null, 2);
+  const name = 'GPTImage_Fenjue_' + Date.now() + '.json';
+  if (hasNativeBridge() && NativeBridge.exportTextFile) {
+    let path = '';
+    try { path = NativeBridge.exportTextFile(name, json, 'application/json') || ''; } catch (e) {}
+    showToast(path ? '已导出 ' + all.length + ' 条到 ' + path : '导出失败', path ? 'ok' : 'error');
+    return;
+  }
+  const blob = new Blob([json], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'GPTImage_Fenjue_' + Date.now() + '.json';
+  a.download = name;
   a.click();
   URL.revokeObjectURL(url);
   showToast('焚决已导出 (' + all.length + ' 条)');

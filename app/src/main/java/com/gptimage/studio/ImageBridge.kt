@@ -578,6 +578,38 @@ class ImageBridge(
         prefs.edit().putString("save_dir", if (clean.isBlank()) defaultSaveDir else clean).apply()
     }
 
+    /** 导出文本文件(历史/焚决 JSON)。WebView 里 <a download> + blob 在 file:// 下不会真正下载,
+     *  必须由原生落盘。返回保存成功后的绝对路径, 失败返回空串。
+     *  优先 Download 目录(用户能找到), 无权限时退回应用私有 files 目录。 */
+    @JavascriptInterface
+    fun exportTextFile(filename: String, content: String, mime: String): String {
+        return try {
+            val safeName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            // 优先下载目录
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, mime.ifBlank { "application/json" })
+                    put(MediaStore.Downloads.RELATIVE_PATH, "Download")
+                }
+                val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    activity.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
+                    Logger.i(TAG, "导出文件: Download/$safeName")
+                    return "Download/$safeName"
+                }
+            }
+            val dir = File(activity.getExternalFilesDir(null), "export").apply { mkdirs() }
+            val f = File(dir, safeName)
+            f.writeText(content)
+            Logger.i(TAG, "导出文件(私有): ${f.absolutePath}")
+            f.absolutePath
+        } catch (e: Exception) {
+            Log.e(TAG, "exportTextFile failed", e)
+            ""
+        }
+    }
+
     /** 保存 base64 到指定目录 (用户选择的输出目录) */
     @JavascriptInterface
     fun saveToDir(base64Data: String, filename: String, dir: String): Boolean {
