@@ -3373,6 +3373,9 @@ function snapshotGenParams() {
   return {
     size: state.size, quality: state.quality, model: state.model,
     format: state.format, seed: state.seed, style: state.style,
+    n: state.n, negativePrompt: state.negativePrompt,
+    background: state.background, moderation: state.moderation,
+    inputFidelity: state.inputFidelity, outputCompression: state.outputCompression,
   };
 }
 
@@ -3385,6 +3388,9 @@ async function saveImagesHistory(images, prompt, isEdit, paramSnap) {
       kind: img.kind || 'image', duration: img.duration,
       size: p.size, quality: p.quality, model: p.model,
       format: p.format, seed: p.seed, style: p.style,
+      n: p.n, negativePrompt: p.negativePrompt,
+      background: p.background, moderation: p.moderation,
+      inputFidelity: p.inputFidelity, outputCompression: p.outputCompression,
       timestamp: Date.now(), isEdit: !!isEdit,
     });
   }
@@ -4209,6 +4215,11 @@ async function reuseHistoryItem(ts) {
   state.seed = item.seed || '';
   state.negativePrompt = item.negativePrompt || '';
   state.style = item.style || '';
+  // 高级参数(仅当历史里确实记过才覆盖, 老记录没有这些字段时保持当前值)
+  if (item.background !== undefined) state.background = item.background;
+  if (item.moderation !== undefined) state.moderation = item.moderation;
+  if (item.inputFidelity !== undefined) state.inputFidelity = item.inputFidelity;
+  if (item.outputCompression !== undefined) state.outputCompression = item.outputCompression;
   // 视频记录必须先把任务类型切到 video, 否则下面的模型回落会把它换成图像模型
   const wantTask = item.kind === 'video' ? 'video' : 'image';
   if (wantTask !== state.taskType) setTaskType(wantTask, false);
@@ -4736,6 +4747,12 @@ function syncParamControls() {
   var negEl = document.getElementById('negPromptInput');
   if (seedEl) seedEl.value = state.seed;
   if (negEl) negEl.value = state.negativePrompt;
+  // 高级参数(能力驱动可见的那几项): 复用历史/预设后要高亮到正确选项
+  document.querySelectorAll('#bgGroup .pill').forEach(function(p) { p.classList.toggle('active', p.dataset.val === state.background); });
+  document.querySelectorAll('#modGroup .pill').forEach(function(p) { p.classList.toggle('active', p.dataset.val === state.moderation); });
+  document.querySelectorAll('#fidGroup .pill').forEach(function(p) { p.classList.toggle('active', p.dataset.val === state.inputFidelity); });
+  var compEl = document.getElementById('compressionInput');
+  if (compEl) compEl.value = state.outputCompression || '';
 }
 
 // 渲染工作区标签栏
