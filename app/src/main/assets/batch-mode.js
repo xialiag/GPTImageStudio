@@ -212,10 +212,13 @@
       cell.dataset.id = f.id;
       let resultHtml;
       if (res && res.length) {
-        const src = res[0].b64 ? 'data:' + resultMime() + ';base64,' + res[0].b64 : res[0].url;
+        // 优先用结果图自己的 mime: 用"当前设置"(resultMime) 会在用户改格式后拼出坏图
+        const _m = res[0].mime || resultMime();
+        const src = res[0].b64 ? ('data:' + _m + ';base64,' + res[0].b64) : (res[0].url || '');
+        const srcAttr = escapeHtml(src);   // url 里的 " 会闭合属性注入 onerror
         resultHtml = [
 '          <div class="bm-result">',
-'            <img src="' + src + '" alt="结果">',
+'            <img src="' + srcAttr + '" alt="结果">',
 '            <div class="bm-res-actions">',
 '              <button class="bm-save1" data-id="' + f.id + '">保存</button>',
 '              <button class="bm-copy" data-id="' + f.id + '">复制</button>',
@@ -249,7 +252,7 @@
       const r = BM.results[id];
       if (!r || !r.length) return '';
       const it = r[0];
-      return it.b64 ? ('data:' + resultMime() + ';base64,' + it.b64) : it.url;
+      return it.b64 ? ('data:' + (it.mime || resultMime()) + ';base64,' + it.b64) : (it.url || '');
     };
     grid.querySelectorAll('.bm-save1').forEach(b => b.addEventListener('click', () => { const s2 = srcOf(b.dataset.id); if (s2) saveOne(s2); }));
     grid.querySelectorAll('.bm-copy').forEach(b => b.addEventListener('click', () => { const s2 = srcOf(b.dataset.id); if (s2) copyResult(s2); }));
@@ -295,7 +298,7 @@
       if (!res || !res.length) return;
       // n>1 时一张原图会出多张结果, 全部保存, 否则只存第一张
       res.forEach(function (r) {
-        const src = r.b64 ? 'data:' + resultMime() + ';base64,' + r.b64 : r.url;
+        const src = r.b64 ? ('data:' + (r.mime || resultMime()) + ';base64,' + r.b64) : (r.url || '');
         if (src) { saveOne(src); n++; }
       });
     });
@@ -417,10 +420,12 @@
     if (navigator.vibrate) navigator.vibrate(30);
   }
 
+  // 不能用 textContent→innerHTML 的手段: 浏览器 innerHTML 只转义 & < >, 不转义引号,
+  // 而这里的值全是拼进属性(alt="..." / src="...")的, 不转义 " 就能闭合属性注入 onerror=
+  const _ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   function escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/[&<>"']/g, function (c) { return _ESC[c]; });
   }
 
   function showToast(msg, type) {
