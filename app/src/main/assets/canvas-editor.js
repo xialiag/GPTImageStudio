@@ -379,12 +379,23 @@
   }
 
   function snapshot() {
+    const maskData = S.mask.getContext('2d').getImageData(0, 0, S.mask.width, S.mask.height);
+    // 内存预算而非条目数: 4096² 的 ImageData 单份就有 64MB, 30 层会吃掉 1.9GB。
+    // 按总字节裁剪, 至少保留 5 层(小图可保留更多), 上限 96MB。
+    const MB = 1024 * 1024;
+    const entryBytes = (maskData.data.byteLength || 0) + (S.base.width * S.base.height * 3 / 2 | 0); // 估 PNG 体积
     S.undoStack.push({
       base: captureBase(),
-      mask: S.mask.getContext('2d').getImageData(0, 0, S.mask.width, S.mask.height),
+      mask: maskData,
       annotations: cloneAnn(S.annotations),
+      bytes: entryBytes,
     });
-    if (S.undoStack.length > 30) S.undoStack.shift();
+    let total = S.undoStack.reduce((n, e) => n + (e.bytes || 0), 0);
+    const BUDGET = 96 * MB;
+    while (S.undoStack.length > 5 && total > BUDGET) {
+      const dropped = S.undoStack.shift();
+      total -= (dropped.bytes || 0);
+    }
     S.redoStack = [];
     updateHistoryBtns();
   }
@@ -983,12 +994,22 @@
     ensureDOM();
     const img = new Image();
     img.onload = () => {
+      // 超大图保护: 多个 canvas(base/mask/render/导出临时)同时存在, 4096² 以上容易 OOM
+      const MAX_SIDE = 4096;
+      let w = img.naturalWidth, h = img.naturalHeight;
+      if (w > MAX_SIDE || h > MAX_SIDE) {
+        const k = MAX_SIDE / Math.max(w, h);
+        w = Math.round(w * k); h = Math.round(h * k);
+        if (typeof showToast === 'function') {
+          showToast('图片较大，已缩放到 ' + w + '×' + h + ' 编辑', 'warn');
+        }
+      }
       S = freshState();
       S.onSave = onSave || null;
       const base = document.createElement('canvas');
-      base.width = img.naturalWidth;
-      base.height = img.naturalHeight;
-      base.getContext('2d').drawImage(img, 0, 0);
+      base.width = w;
+      base.height = h;
+      base.getContext('2d').drawImage(img, 0, 0, w, h);
       S.base = base;
       S.image = img;
       S.mask = makeMaskCanvas();
