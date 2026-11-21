@@ -1168,7 +1168,11 @@ function deleteProfile(idx) {
   if (state.profiles.length <= 1) { showToast('至少保留一个配置', 'error'); return; }
   showConfirmDialog('删除配置', '确定删除配置 "' + state.profiles[idx].name + '"？此操作不可撤销。', () => {
     state.profiles.splice(idx, 1);
-    if (state.activeProfile >= state.profiles.length) state.activeProfile = state.profiles.length - 1;
+    // 索引修正: 删掉的在当前激活之前 → 激活索引要 -1(否则会指向错误的配置);
+    // 删掉的就是激活 → 落到同一个位置(或最后一个)
+    if (idx < state.activeProfile) state.activeProfile -= 1;
+    else if (idx === state.activeProfile) state.activeProfile = Math.min(state.activeProfile, state.profiles.length - 1);
+    if (state.activeProfile < 0) state.activeProfile = 0;
     saveProfiles();
     loadSettings();
     renderProfileList();
@@ -1372,6 +1376,20 @@ function saveSettings() {
   updateApiStatus();
 }
 
+// 兜底: 移动端用返回键/Home 键退出时不一定触发 focusout, 会导致刚输入的 API Key/BaseURL 丢失。
+// visibilitychange 与 pagehide 都挂(前者在切后台时触发, 后者在页面销毁前触发, WebView 里两者时机不同)
+function flushPendingSettings() {
+  try {
+    const el = document.getElementById('baseUrlInput');
+    const key = document.getElementById('apiKeyInput');
+    if (el && key && (el.value.trim() !== state.baseUrl || key.value.trim() !== state.apiKey)) saveSettings();
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'hidden') flushPendingSettings();
+});
+window.addEventListener('pagehide', flushPendingSettings);
+
 // Save settings on blur
 document.addEventListener('focusout', function(e) {
   if (['baseUrlInput', 'apiKeyInput', 'seedInput', 'negPromptInput'].indexOf(e.target.id) !== -1) {
@@ -1425,9 +1443,8 @@ async function testConnection() {
   btn.textContent = '测试中...';
   result.classList.add('hidden');
 
-  saveSettings();
-
   try {
+    saveSettings();
     const resp = await apiRequest(apiUrl(state.baseUrl, '/models'), 'GET', {
       'Authorization': `Bearer ${state.apiKey}`,
     });
@@ -1443,10 +1460,12 @@ async function testConnection() {
   } catch (e) {
     result.textContent = '失败: ' + e.message;
     result.className = 'test-result fail';
+  } finally {
+    // 必须放 finally: saveSettings/解析抛错时按钮原本会永久停在"测试中..."
+    result.classList.remove('hidden');
+    btn.disabled = false;
+    btn.textContent = '测试连接';
   }
-  result.classList.remove('hidden');
-  btn.disabled = false;
-  btn.textContent = '测试连接';
 }
 
 // ===== Tab 切换 =====
