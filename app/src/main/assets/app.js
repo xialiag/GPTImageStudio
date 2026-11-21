@@ -453,14 +453,14 @@ function toggleTheme() {
   const toggle = document.getElementById('darkModeToggle');
   if (toggle) state.theme = toggle.checked ? 'dark' : 'light';
   else state.theme = state.theme === 'light' ? 'dark' : 'light';
-  localStorage.setItem('gpt_theme', state.theme);
+  safeSetItem('gpt_theme', state.theme);
   applyTheme();
 }
 
 // 顶栏按钮(纯切换, 不依赖设置页 checkbox 是否存在)
 function cycleTheme() {
   state.theme = state.theme === 'light' ? 'dark' : 'light';
-  localStorage.setItem('gpt_theme', state.theme);
+  safeSetItem('gpt_theme', state.theme);
   applyTheme();
   animateThemeIcon();
 }
@@ -495,8 +495,8 @@ function loadProfiles() {
 }
 
 function saveProfiles() {
-  localStorage.setItem('gpt_profiles', JSON.stringify(state.profiles));
-  localStorage.setItem('gpt_activeProfile', String(state.activeProfile));
+  safeSetItem('gpt_profiles', JSON.stringify(state.profiles));
+  safeSetItem('gpt_activeProfile', String(state.activeProfile));
 }
 
 function setApiMode(mode) {
@@ -536,7 +536,7 @@ function pickCustomSelect(opt, type) {
   if (type === 'model') {
     jsLog('I', 'Model', '选择模型: ' + value + ', activeProfile=' + state.activeProfile);
     state.model = value;
-    localStorage.setItem('gpt_model', value);
+    safeSetItem('gpt_model', value);
     saveProfiles();
     applyModelCapabilities();
     var drvSel = driverOf(state.modelMeta[value]);
@@ -1317,7 +1317,7 @@ function loadSettings() {
       let changed = false;
       hist.forEach(function (h) { if (h && h.savedPath && h.b64) { delete h.b64; changed = true; } });
       if (changed) {
-        localStorage.setItem('gpt_history', JSON.stringify(hist));
+        safeSetItem('gpt_history', JSON.stringify(hist));
         jsLog('I', 'History', '历史瘦身: 已清除仍带 b64 的落盘记录');
       }
     }
@@ -1359,13 +1359,13 @@ function saveSettings() {
   state.negativePrompt = document.getElementById('negPromptInput') ? document.getElementById('negPromptInput').value : '';
 
   saveProfiles();
-  localStorage.setItem('gpt_size', state.size);
-  localStorage.setItem('gpt_quality', state.quality);
-  localStorage.setItem('gpt_format', state.format);
-  localStorage.setItem('gpt_n', String(state.n));
-  localStorage.setItem('gpt_seed', state.seed);
-  localStorage.setItem('gpt_negPrompt', state.negativePrompt);
-  localStorage.setItem('gpt_style', state.style);
+  safeSetItem('gpt_size', state.size);
+  safeSetItem('gpt_quality', state.quality);
+  safeSetItem('gpt_format', state.format);
+  safeSetItem('gpt_n', String(state.n));
+  safeSetItem('gpt_seed', state.seed);
+  safeSetItem('gpt_negPrompt', state.negativePrompt);
+  safeSetItem('gpt_style', state.style);
   updateApiStatus();
 }
 
@@ -1487,14 +1487,14 @@ function toggleParams() {
   }
   // 记住折叠意图: 用户主动收起后, 下次启动不再强制展开
   if (open) localStorage.removeItem('gpt_paramsCollapsed');
-  else localStorage.setItem('gpt_paramsCollapsed', '1');
+  else safeSetItem('gpt_paramsCollapsed', '1');
 }
 
 function setSize(btn) {
   document.querySelectorAll('.size-btn').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
   state.size = btn.dataset.size;
-  localStorage.setItem('gpt_size', state.size);
+  safeSetItem('gpt_size', state.size);
   syncSizeInput(btn.dataset.size);
 }
 
@@ -1506,7 +1506,7 @@ function setSizeFromInput() {
   const height = parseInt(h && h.value);
   if (isNaN(width) || isNaN(height) || width < 128 || height < 128) { showToast('请输入有效分辨率 (≥128)', 'error'); return; }
   state.size = width + 'x' + height;
-  localStorage.setItem('gpt_size', state.size);
+  safeSetItem('gpt_size', state.size);
   document.querySelectorAll('.size-btn').forEach(b => b.classList.remove('active'));
   showToast('分辨率: ' + width + '×' + height);
 }
@@ -1525,21 +1525,21 @@ function setQuality(btn) {
   document.querySelectorAll('#qualityGroup .pill').forEach(p => p.classList.remove('active'));
   btn.classList.add('active');
   state.quality = btn.dataset.val;
-  localStorage.setItem('gpt_quality', state.quality);
+  safeSetItem('gpt_quality', state.quality);
 }
 
 function setFormat(btn) {
   document.querySelectorAll('#formatGroup .pill').forEach(p => p.classList.remove('active'));
   btn.classList.add('active');
   state.format = btn.dataset.val;
-  localStorage.setItem('gpt_format', state.format);
+  safeSetItem('gpt_format', state.format);
 }
 
 function setN(btn) {
   document.querySelectorAll('#nGroup .pill').forEach(p => p.classList.remove('active'));
   btn.classList.add('active');
   state.n = parseInt(btn.dataset.val);
-  localStorage.setItem('gpt_n', String(state.n));
+  safeSetItem('gpt_n', String(state.n));
 }
 
 // style 仅对 DALL·E 3 有效; gpt-image 系列不支持(传了会被中转拒绝 unknown_parameter)
@@ -1551,7 +1551,7 @@ function setStyle(btn) {
   document.querySelectorAll('#styleGroup .pill').forEach(p => p.classList.remove('active'));
   btn.classList.add('active');
   state.style = btn.dataset.val;
-  localStorage.setItem('gpt_style', state.style);
+  safeSetItem('gpt_style', state.style);
 }
 
 // ===== 高级参数 =====
@@ -1559,31 +1559,31 @@ function setBg(btn) {
   document.querySelectorAll('#bgGroup .pill').forEach(p => p.classList.remove('active'));
   btn.classList.add('active');
   state.background = btn.dataset.val;
-  localStorage.setItem('gpt_background', state.background);
+  safeSetItem('gpt_background', state.background);
 }
 
 function setModeration(btn) {
   document.querySelectorAll('#modGroup .pill').forEach(p => p.classList.remove('active'));
   btn.classList.add('active');
   state.moderation = btn.dataset.val;
-  localStorage.setItem('gpt_moderation', state.moderation);
+  safeSetItem('gpt_moderation', state.moderation);
 }
 
 function setFidelity(btn) {
   document.querySelectorAll('#fidGroup .pill').forEach(p => p.classList.remove('active'));
   btn.classList.add('active');
   state.inputFidelity = btn.dataset.val;
-  localStorage.setItem('gpt_inputFidelity', state.inputFidelity);
+  safeSetItem('gpt_inputFidelity', state.inputFidelity);
 }
 
 function setOutputCompression(val) {
   state.outputCompression = val;
-  localStorage.setItem('gpt_outputCompression', val);
+  safeSetItem('gpt_outputCompression', val);
 }
 
 function setUserIdentifier(val) {
   state.userIdentifier = val;
-  localStorage.setItem('gpt_userIdentifier', val);
+  safeSetItem('gpt_userIdentifier', val);
 }
 
 // ===== 自定义尺寸 =====
@@ -1599,7 +1599,7 @@ function addCustomSize() {
     const exists = state.customSizes.some(s => s.w === width && s.h === height);
     if (!exists) {
       state.customSizes.push({ w: width, h: height, ratio: ratio });
-      localStorage.setItem('gpt_customSizes', JSON.stringify(state.customSizes));
+      safeSetItem('gpt_customSizes', JSON.stringify(state.customSizes));
     }
     renderCustomSizes();
     setCustomSize(width, height);
@@ -1609,13 +1609,13 @@ function addCustomSize() {
 
 function removeCustomSize(idx) {
   state.customSizes.splice(idx, 1);
-  localStorage.setItem('gpt_customSizes', JSON.stringify(state.customSizes));
+  safeSetItem('gpt_customSizes', JSON.stringify(state.customSizes));
   renderCustomSizes();
 }
 
 function setCustomSize(w, h) {
   state.size = w + 'x' + h;
-  localStorage.setItem('gpt_size', state.size);
+  safeSetItem('gpt_size', state.size);
   document.querySelectorAll('.size-btn').forEach(b => b.classList.remove('active'));
   showToast('尺寸: ' + w + '×' + h);
 }
@@ -1714,7 +1714,7 @@ function savePromptHistory(prompt) {
   state.promptHistory = state.promptHistory.filter(p => p !== prompt);
   state.promptHistory.unshift(prompt);
   if (state.promptHistory.length > 50) state.promptHistory.length = 50;
-  localStorage.setItem('gpt_promptHistory', JSON.stringify(state.promptHistory));
+  safeSetItem('gpt_promptHistory', JSON.stringify(state.promptHistory));
   renderPromptHistory();
 }
 
@@ -1723,7 +1723,7 @@ function togglePromptHistory() {
   const sec = document.getElementById('promptHistorySection');
   if (!sec) return;
   const collapsed = sec.classList.toggle('collapsed');
-  localStorage.setItem('gpt_promptHistoryCollapsed', collapsed ? '1' : '0');
+  safeSetItem('gpt_promptHistoryCollapsed', collapsed ? '1' : '0');
 }
 
 function renderPromptHistory() {
@@ -1768,7 +1768,7 @@ function toggleFavPromptHistory(p) {
     state.favPromptHistory.push(p);
     showToast('已收藏提示词，可供 AI 参考');
   }
-  localStorage.setItem('gpt_favPromptHistory', JSON.stringify(state.favPromptHistory));
+  safeSetItem('gpt_favPromptHistory', JSON.stringify(state.favPromptHistory));
   renderPromptHistory();
 }
 
@@ -1792,7 +1792,7 @@ function saveCurrentAsPreset() {
       outputCompression: state.outputCompression,
       taskType: state.taskType };
     state.presets.push(preset);
-    localStorage.setItem('gpt_presets', JSON.stringify(state.presets));
+    safeSetItem('gpt_presets', JSON.stringify(state.presets));
     renderPresets();
     showToast('预设已保存');
   });
@@ -1809,24 +1809,24 @@ function applyPreset(idx) {
   if (p.moderation !== undefined) state.moderation = p.moderation;
   if (p.inputFidelity !== undefined) state.inputFidelity = p.inputFidelity;
   if (p.outputCompression !== undefined) state.outputCompression = p.outputCompression;
-  if (p.background !== undefined) localStorage.setItem('gpt_background', state.background);
-  if (p.moderation !== undefined) localStorage.setItem('gpt_moderation', state.moderation);
-  if (p.inputFidelity !== undefined) localStorage.setItem('gpt_inputFidelity', state.inputFidelity);
-  if (p.outputCompression !== undefined) localStorage.setItem('gpt_outputCompression', state.outputCompression);
+  if (p.background !== undefined) safeSetItem('gpt_background', state.background);
+  if (p.moderation !== undefined) safeSetItem('gpt_moderation', state.moderation);
+  if (p.inputFidelity !== undefined) safeSetItem('gpt_inputFidelity', state.inputFidelity);
+  if (p.outputCompression !== undefined) safeSetItem('gpt_outputCompression', state.outputCompression);
   // 先切任务类型(它会把 model 回落到新分类的合法值), 再写回预设的 model, 否则会被覆盖
   if (p.taskType && p.taskType !== state.taskType) setTaskType(p.taskType, false);
   if (p.model) state.model = p.model;
   // 预设的模型可能不在当前分类列表里(跨分类切换) → 回落到该分类第一个, 避免发给上游报错
   const usable = state.taskType === 'video' ? state.videoModels : state.imageModels;
   if (usable.length && !usable.includes(state.model)) state.model = usable[0];
-  localStorage.setItem('gpt_size', state.size);
-  localStorage.setItem('gpt_quality', state.quality);
-  localStorage.setItem('gpt_format', state.format);
-  localStorage.setItem('gpt_n', String(state.n));
-  localStorage.setItem('gpt_model', state.model);
-  localStorage.setItem('gpt_style', state.style);
-  localStorage.setItem('gpt_seed', state.seed);
-  localStorage.setItem('gpt_negPrompt', state.negativePrompt);
+  safeSetItem('gpt_size', state.size);
+  safeSetItem('gpt_quality', state.quality);
+  safeSetItem('gpt_format', state.format);
+  safeSetItem('gpt_n', String(state.n));
+  safeSetItem('gpt_model', state.model);
+  safeSetItem('gpt_style', state.style);
+  safeSetItem('gpt_seed', state.seed);
+  safeSetItem('gpt_negPrompt', state.negativePrompt);
   // 只刷新与预设相关的 UI: 直接 loadSettings() 会重跑 loadProfiles/setTaskType,
   // 把当前展开的模型抽屉、批处理开关等一起重置掉, 交互上很突兀
   syncCustomSelect('csModel', 'model', state.model);
@@ -1865,7 +1865,7 @@ function syncControlsFromState() {
 
 function deletePreset(idx) {
   state.presets.splice(idx, 1);
-  localStorage.setItem('gpt_presets', JSON.stringify(state.presets));
+  safeSetItem('gpt_presets', JSON.stringify(state.presets));
   renderPresets();
 }
 
@@ -1984,7 +1984,7 @@ function clearDebugLogs() {
 // ===== 参数策略 =====
 function setRequestPolicy(val) {
   state.requestPolicy = val;
-  localStorage.setItem('gpt_requestPolicy', val);
+  safeSetItem('gpt_requestPolicy', val);
   document.querySelectorAll('.req-policy-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.val === val);
   });
@@ -2033,7 +2033,7 @@ function importHistory() {
           seen.add(h.timestamp);
           deduped.push(h);
         });
-        localStorage.setItem('gpt_history', JSON.stringify(deduped.slice(0, 500)));
+        safeSetItem('gpt_history', JSON.stringify(deduped.slice(0, 500)));
         loadHistory();
         showToast('已导入 ' + data.length + ' 条记录');
       } catch (err) {
@@ -2116,7 +2116,7 @@ async function addRefImage(b64, name, mime) {
           rh.splice(dup, 1);
         }
         rh.unshift({ savedPath: saved, name: name || '参考图', mime: mime || 'image/png', ts: Date.now(), hash: hash });
-        localStorage.setItem('gpt_refHistory', JSON.stringify(rh));
+        safeSetItem('gpt_refHistory', JSON.stringify(rh));
       }
     } catch (e) {}
   }
@@ -2731,7 +2731,7 @@ function videoEndpoint() {
 function setVideoEndpoint(val) {
   const v = (val || '').trim();
   state.videoEndpoint = v;
-  localStorage.setItem('gpt_videoEndpoint', v);
+  safeSetItem('gpt_videoEndpoint', v);
 }
 function normalizeVideoDriver(driver) {
   // 未知驱动 → 用通用 OpenAI 视频格式 (最兼容中转的 OpenAI 风格)
@@ -2903,7 +2903,7 @@ async function generateVideo(prompt) {
 // ===== 任务类型切换 (图像 / 视频) =====
 function setTaskType(type, persist) {
   state.taskType = type === 'video' ? 'video' : 'image';
-  if (persist !== false) localStorage.setItem('gpt_taskType', state.taskType);
+  if (persist !== false) safeSetItem('gpt_taskType', state.taskType);
   document.querySelectorAll('#taskTypeGroup .pill').forEach(function(p) {
     p.classList.toggle('active', p.dataset.task === state.taskType);
   });
@@ -2947,7 +2947,7 @@ function setTaskType(type, persist) {
 function setVideoParam(key, val) {
   // duration/fps 必须是数字, 否则会以字符串形式进历史与请求体
   state.video[key] = (key === 'duration' || key === 'fps') ? (parseInt(val, 10) || val) : val;
-  localStorage.setItem('gpt_video_' + key, String(val));
+  safeSetItem('gpt_video_' + key, String(val));
   const el = document.getElementById('video' + cap(key) + 'Val');
   if (el) el.textContent = val;
   document.querySelectorAll('#videoParamsGroup_' + key + ' .pill').forEach(function(p) {
@@ -3711,6 +3711,18 @@ async function copyImageToClipboard(btn) {
 // ===== 历史管理 =====
 // localStorage 读改写串行化(见 saveToHistory)
 let _historyWriteQueue = Promise.resolve();
+/** 安全写入 localStorage: 配额满/隐私模式下 setItem 会抛 QuotaExceededError,
+ *  未捕获时会中断调用方后续逻辑(例如设置参数、切主题)。返回是否写入成功。 */
+function safeSetItem(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (e) {
+    jsLog('E', 'Storage', '写入失败 ' + key + ': ' + e.message);
+    return false;
+  }
+}
+
 function safeParseJSON(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -3760,18 +3772,13 @@ async function saveToHistory(item) {
     const history = getHistory();
     history.unshift(item);
     if (history.length > 120) history.length = 120;
-    try {
-      localStorage.setItem('gpt_history', JSON.stringify(history));
-    } catch (e) {
-      // 配额不足: 优先丢最旧的带内联 b64 的记录, 保住新记录
-      jsLog('E', 'History', '历史写入超配额, 尝试清理内联大图: ' + e.message);
+    // safeSetItem 返回 false 表示配额不足 → 优先丢最旧的带内联 b64 的记录, 保住新记录
+    if (!safeSetItem('gpt_history', JSON.stringify(history))) {
       const pruned = history.filter(h => h.savedPath || !h.b64);
       const keep = pruned.length ? pruned : history.slice(0, 20);
-      try {
-        localStorage.setItem('gpt_history', JSON.stringify(keep));
+      if (safeSetItem('gpt_history', JSON.stringify(keep))) {
         showToast('存储空间不足，已自动清理旧记录');
-      } catch (e2) {
-        jsLog('E', 'History', '保存历史失败: ' + e2.message);
+      } else {
         showToast('历史保存失败：存储空间不足', 'error');
       }
     }
@@ -3967,7 +3974,7 @@ function deleteRefHistoryItem(i) {
     invalidateFileCache(item.savedPath);   // 同步清读图缓存, 否则同路径重传会显示旧图
   }
   rh.splice(i, 1);
-  localStorage.setItem('gpt_refHistory', JSON.stringify(rh));
+  safeSetItem('gpt_refHistory', JSON.stringify(rh));
   renderRefHistory();
   showToast('参考图已删除');
 }
@@ -4010,7 +4017,7 @@ function deleteHistoryByTs(ts) {
     });
   }
   history.splice(idx, 1);
-  localStorage.setItem('gpt_history', JSON.stringify(history));
+  safeSetItem('gpt_history', JSON.stringify(history));
   animateRemoveHistory(ts);
   vibrate(30);
 }
@@ -4060,7 +4067,7 @@ function toggleFavHistory(ts) {
     state.favHistory.push(ts);
     showToast('已收藏历史，可供 AI 参考');
   }
-  localStorage.setItem('gpt_favHistory', JSON.stringify(state.favHistory));
+  safeSetItem('gpt_favHistory', JSON.stringify(state.favHistory));
   loadHistory();
 }
 
@@ -4380,7 +4387,7 @@ function dialogOk() {
     if (!prompt) { showToast('内容不能为空', 'error'); return; }
     if (name) cb.p.name = name;
     cb.p.prompt = prompt;
-    localStorage.setItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+    safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
     renderPrompts();
     showToast('焚决已更新');
     return;
@@ -4635,8 +4642,8 @@ function switchWorkspace(id) {
   state.activeWorkspaceId = id;
   const next = state.workspaces.find(function(w) { return w.id === id; });
   if (next) workspaceApply(next.snapshot || {});
-  localStorage.setItem('gpt_workspaces', JSON.stringify(state.workspaces));
-  localStorage.setItem('gpt_activeWorkspace', id);
+  safeSetItem('gpt_workspaces', JSON.stringify(state.workspaces));
+  safeSetItem('gpt_activeWorkspace', id);
   renderWsBar();
 }
 
@@ -4652,8 +4659,8 @@ function addWorkspace() {
     prompt: '', size: '1024x1024', quality: 'medium', format: 'png', n: 1,
     seed: '', negativePrompt: '', style: '', references: [],
   });
-  localStorage.setItem('gpt_workspaces', JSON.stringify(state.workspaces));
-  localStorage.setItem('gpt_activeWorkspace', id);
+  safeSetItem('gpt_workspaces', JSON.stringify(state.workspaces));
+  safeSetItem('gpt_activeWorkspace', id);
   renderWsBar();
   showToast('已新建工作区');
 }
@@ -4669,8 +4676,8 @@ function closeWorkspace(id) {
     const next = state.workspaces.find(function(w) { return w.id === state.activeWorkspaceId; });
     if (next) workspaceApply(next.snapshot || {});
   }
-  localStorage.setItem('gpt_workspaces', JSON.stringify(state.workspaces));
-  localStorage.setItem('gpt_activeWorkspace', state.activeWorkspaceId);
+  safeSetItem('gpt_workspaces', JSON.stringify(state.workspaces));
+  safeSetItem('gpt_activeWorkspace', state.activeWorkspaceId);
   renderWsBar();
 }
 
@@ -4751,7 +4758,7 @@ function renderCategories() {
 
 function setPromptCat(key) {
   state.promptCat = key;
-  localStorage.setItem('gpt_promptCat', key);
+  safeSetItem('gpt_promptCat', key);
   renderCategories();
   renderPrompts();
 }
@@ -4846,7 +4853,7 @@ function renderLibSwitch() {
 // 切换焚决库视图
 function setPromptLibView(view) {
   state.promptLibView = view;
-  localStorage.setItem('gpt_promptLibView', view);
+  safeSetItem('gpt_promptLibView', view);
   if (view === 'preset') state.manageMode = false;
   renderPrompts();
 }
@@ -4869,7 +4876,7 @@ function acquirePrompt(id) {
     source: p.source || 'preset',
     acquired: true,
   });
-  localStorage.setItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+  safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
   renderPrompts();
   showToast('已获取「' + p.name + '」到我的库');
 }
@@ -4937,7 +4944,7 @@ function toggleFavPrompt(id) {
     state.favPrompts.push(id);
     showToast('已收藏，AI 生成时作为参考');
   }
-  localStorage.setItem('gpt_favPrompts', JSON.stringify(state.favPrompts));
+  safeSetItem('gpt_favPrompts', JSON.stringify(state.favPrompts));
   renderPrompts();
   renderManageBar();
 }
@@ -4947,7 +4954,7 @@ function toggleManageMode() {
   // 预设库不支持管理：先切到我的库
   if (state.promptLibView === 'preset') {
     state.promptLibView = 'mine';
-    localStorage.setItem('gpt_promptLibView', 'mine');
+    safeSetItem('gpt_promptLibView', 'mine');
   }
   state.manageMode = !state.manageMode;
   state.selectedIds = [];
@@ -4988,7 +4995,7 @@ function batchDeletePrompts() {
   showConfirmDialog('删除焚决', '确定删除选中的 ' + removable.length + ' 条焚决？（内置焚决需先通过导入添加副本才能删除）', () => {
     state.customPrompts = state.customPrompts.filter(p => !removable.includes(p.id));
     state.selectedIds = [];
-    localStorage.setItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+    safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
     renderPrompts();
     renderManageBar();
     showToast('已删除 ' + removable.length + ' 条焚决');
@@ -4999,7 +5006,7 @@ function batchDeletePrompts() {
 function batchFavPrompts() {
   if (state.selectedIds.length === 0) { showToast('请先勾选焚决', 'error'); return; }
   state.selectedIds.forEach(id => { if (!state.favPrompts.includes(id)) state.favPrompts.push(id); });
-  localStorage.setItem('gpt_favPrompts', JSON.stringify(state.favPrompts));
+  safeSetItem('gpt_favPrompts', JSON.stringify(state.favPrompts));
   renderPrompts();
   renderManageBar();
   showToast('已收藏 ' + state.selectedIds.length + ' 条');
@@ -5049,7 +5056,7 @@ function addPrompt() {
         if (!promptText) return;
         const id = 'c-' + Date.now();
         state.customPrompts.push({ id, name, category: cat, prompt: promptText, tags: [], builtin: false });
-        localStorage.setItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+        safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
         renderPrompts();
         showToast('焚决已添加');
       }, true);
@@ -5063,7 +5070,7 @@ function deletePrompt(id) {
   if (!p) return;
   showConfirmDialog('删除焚决', '确定删除「' + p.name + '」？', () => {
     state.customPrompts = state.customPrompts.filter(x => x.id !== id);
-    localStorage.setItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+    safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
     renderPrompts();
     showToast('焚决已删除');
   });
@@ -5113,7 +5120,7 @@ function setLlmConfig(field, value) {
   if (field === 'baseUrl') state.llmBaseUrl = (value || '').replace(/\/+$/, '');
   else if (field === 'apiKey') state.llmApiKey = value || '';
   else if (field === 'model') state.llmModel = value || '';
-  localStorage.setItem('gpt_llm' + field[0].toUpperCase() + field.slice(1), field === 'model' ? (value || '') : (field === 'baseUrl' ? state.llmBaseUrl : state.llmApiKey));
+  safeSetItem('gpt_llm' + field[0].toUpperCase() + field.slice(1), field === 'model' ? (value || '') : (field === 'baseUrl' ? state.llmBaseUrl : state.llmApiKey));
   saveProfiles();
   renderLlmConfig();
 }
@@ -5135,7 +5142,7 @@ function editAiPreset() {
     '指导 AI 如何生成焚决的 system 提示词', (v) => {
       if (v === null || v === undefined) return;
       state.aiPresetPrompt = v.trim();
-      localStorage.setItem('gpt_aiPresetPrompt', state.aiPresetPrompt);
+      safeSetItem('gpt_aiPresetPrompt', state.aiPresetPrompt);
       renderAiPreset();
       showToast('AI 预设提示词已保存');
     }, true);
@@ -5147,7 +5154,7 @@ function editAiOptimizePreset() {
     '指导 AI 如何优化提示词的 system 提示词', (v) => {
       if (v === null || v === undefined) return;
       state.aiOptimizePrompt = v.trim();
-      localStorage.setItem('gpt_aiOptimizePrompt', state.aiOptimizePrompt);
+      safeSetItem('gpt_aiOptimizePrompt', state.aiOptimizePrompt);
       renderAiPreset();
       showToast('AI 优化提示词预设已保存');
     }, true);
@@ -5192,7 +5199,7 @@ function editReversePresetPrompt() {
     '指导 AI 如何反推图片的 system 提示词（可写详细要求，不用每次修改）', (v) => {
       if (v === null || v === undefined) return;
       state.reversePresetPrompt = v.trim();
-      localStorage.setItem('gpt_reversePresetPrompt', state.reversePresetPrompt);
+      safeSetItem('gpt_reversePresetPrompt', state.reversePresetPrompt);
       showToast('提示词反推要求已保存');
     }, true);
 }
@@ -5213,13 +5220,13 @@ function setReversePreset(mode) {
   if (mode === 'custom' && !state.reversePresetPrompt) {
     // 首次选自定义但还没编辑过, 先打开编辑框
     state.reversePresetMode = 'custom';
-    localStorage.setItem('gpt_reversePresetMode', 'custom');
+    safeSetItem('gpt_reversePresetMode', 'custom');
     syncReversePresetBtns();
     editReversePresetPrompt();
     return;
   }
   state.reversePresetMode = mode;
-  localStorage.setItem('gpt_reversePresetMode', mode);
+  safeSetItem('gpt_reversePresetMode', mode);
   syncReversePresetBtns();
   var label = mode === 'simple' ? '已切换简洁版' : (mode === 'custom' ? '已切换自定义' : '已切换细节版');
   showToast(label);
@@ -5348,7 +5355,7 @@ async function doAiGenerate(topic, cat, count) {
       });
       added.push(item.name || topic);
     });
-    localStorage.setItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+    safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
     renderPrompts();
     showToast('AI 已生成 ' + added.length + ' 条焚决');
   } catch (e) {
@@ -5388,7 +5395,7 @@ function importPrompts() {
           prompt: x.prompt, tags: x.tags || [], builtin: false,
         }));
         state.customPrompts = state.customPrompts.concat(imported);
-        localStorage.setItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+        safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
         renderPrompts();
         showToast('已导入 ' + imported.length + ' 条焚决');
       } catch (err) {
