@@ -1493,6 +1493,8 @@ function switchTab(page) {
     dock.classList.toggle('show', page === 'generate' || busy);
     dock.classList.toggle('dock-busy', busy && page !== 'generate');
   }
+  // 离开日志页就停掉自动刷新
+  if (page !== 'logs' && typeof stopLogAutoRefresh === 'function') stopLogAutoRefresh();
   // 切页时关闭模型抽屉(否则会浮在新页面上)
   if (typeof closeModelSheet === 'function') closeModelSheet();
   // 离开当前页时暂停该页内所有 <video>(历史卡片里的视频会随页面隐藏但仍在播放)
@@ -2019,9 +2021,25 @@ function toggleDebugServer() {
 }
 
 // ===== 日志页面 =====
+// 日志页自动刷新(2s): 排查生成问题时需要看实时日志, 原来只有手动"刷新"按钮。
+// 只在日志页可见时跑, 切走立即停, 避免无谓开销。
+let _logAutoTimer = null;
+function startLogAutoRefresh() {
+  stopLogAutoRefresh();
+  _logAutoTimer = setInterval(function () {
+    const page = document.getElementById('page-logs');
+    if (!page || !page.classList.contains('active')) { stopLogAutoRefresh(); return; }
+    loadDebugLogs();
+  }, 2000);
+}
+function stopLogAutoRefresh() {
+  if (_logAutoTimer) { clearInterval(_logAutoTimer); _logAutoTimer = null; }
+}
+
 function openLogPage() {
   switchTab('logs');
   loadDebugLogs();
+  startLogAutoRefresh();
 }
 
 function loadDebugLogs() {
@@ -2030,8 +2048,10 @@ function loadDebugLogs() {
   if (hasNativeBridge() && NativeBridge.getDebugLogs) {
     try {
       var logs = NativeBridge.getDebugLogs() || '';
+      // 只在用户本来就在底部时才自动跟随; 用户往上翻看历史日志时不要被每 2s 拽回底部
+      var atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
       pre.textContent = logs || '(无日志)';
-      pre.scrollTop = pre.scrollHeight;
+      if (atBottom) pre.scrollTop = pre.scrollHeight;
       return;
     } catch (e) {}
   }
