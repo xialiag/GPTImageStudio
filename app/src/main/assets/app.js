@@ -2236,6 +2236,38 @@ function removeRefImage(idx) {
 }
 
 // 渲染参考图网格
+/** 生成参考图缩略图(<=200px 边长): 列表里显示原图 base64 会让 6 张图占十几 MB DOM,
+ *  且每次重渲染都重新解码。缩略图只有几十 KB。失败时回退原图。 */
+const _refThumbCache = new Map();   // b64 前 64 字符 → dataURL
+function makeRefThumb(b64, mime, cb) {
+  // key 用长度 + 首尾片段: 只用前缀会让同前缀的不同图撞键
+  const B = b64 || '';
+  const key = B.length + '|' + B.slice(0, 32) + '|' + B.slice(-32);
+  if (_refThumbCache.has(key)) { cb(_refThumbCache.get(key)); return; }
+  const img = new Image();
+  const full = 'data:' + (mime || 'image/png') + ';base64,' + b64;
+  img.onload = function () {
+    try {
+      const MAX = 200;
+      const k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * k));
+      const h = Math.max(1, Math.round(img.naturalHeight * k));
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      const url = c.toDataURL('image/jpeg', 0.75);
+      if (_refThumbCache.size > 40) {   // 上限, 避免大量参考图累积
+        const first = _refThumbCache.keys().next().value;
+        _refThumbCache.delete(first);
+      }
+      _refThumbCache.set(key, url);
+      cb(url);
+    } catch (e) { cb(full); }
+  };
+  img.onerror = function () { cb(full); };
+  img.src = full;
+}
+
 function renderRefList() {
   const list = document.getElementById('refList');
   const area = document.querySelector('.ref-image-area');
@@ -2244,10 +2276,14 @@ function renderRefList() {
   state.references.forEach((r, i) => {
     const div = document.createElement('div');
     div.className = 'ref-item';
-    // mime 来自用户上传的真实类型, 一律当 png 会让 JPEG/WebP 参考图预览裂图
-    div.innerHTML = '<img src="data:' + (r.mime || 'image/png') + ';base64,' + r.b64 + '" alt="参考图">'
+    div.innerHTML = '<img alt="参考图">'
       + '<button class="ref-remove" onclick="removeRefImage(' + i + ')" aria-label="移除参考图">✕</button>';
     list.appendChild(div);
+    const im = div.querySelector('img');
+    // 用缩略图填充(原图 base64 会让 DOM 常驻十几 MB, 且每次重渲染都重新解码)
+    makeRefThumb(r.b64, r.mime, function (url) {
+      if (im && im.isConnected) im.src = url;
+    });
   });
   if (area) area.style.borderStyle = state.references.length ? 'solid' : 'dashed';
   // 反推工具需要有图才有意义: 无参考图时收起, 避免首屏被 4 个大按钮占满
