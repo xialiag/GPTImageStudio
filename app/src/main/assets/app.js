@@ -4043,7 +4043,14 @@ function loadHistory() {
     // 触屏没有 Shift 键: 用长按(600ms)进入"A/B 左右对比", 单击仍是预览。
     // 原实现只认 e.shiftKey → 手机上该功能完全不可用。
     let _lpTimer = null, _lpFired = false;
+    // 卡片里的 <img> 现在显示的是缩略图, 预览/对比需要原图:
+    // 优先取读图缓存里的原图; 没有则回退(openPreview 内部会从 savedPath 再读一次)
     const curSrcOf = () => {
+      if (item.savedPath) {
+        const cached = _fileImageCache.get(item.savedPath);
+        if (cached) return cached;
+        return '';   // 交给 openPreview 用 savedPath 读原图
+      }
       const im = div.querySelector('img');
       return im ? im.src : src;
     };
@@ -4095,8 +4102,13 @@ function _histPump() {
       if (!job.el.isConnected) return;
       // 回调抛错不能让槽位泄漏(否则并发数永久卡死, 之后所有图都不加载)
       try {
-        if (job.onLoaded) job.onLoaded(read || '');
-        else if (read && job.img && job.img.isConnected) job.img.src = read;
+        if (job.onLoaded) { job.onLoaded(read || ''); }
+        else if (read && job.img && job.img.isConnected) {
+          // 历史卡片只需小图: 直接放 3MB 原图会让每张解码后常驻十几 MB 位图
+          makeRefThumb(read, 'image/png', function (thumb) {
+            if (job.img && job.img.isConnected) job.img.src = thumb || read;
+          });
+        }
       } catch (e) { console.error('lazy image paint error', e); }
     }).catch(function() {}).finally(function() {
       _histImgIO.active--;
@@ -4348,7 +4360,13 @@ function clearHistory() {
 }
 
 // ===== 历史左右分屏对比 =====
-function openHistoryCompare(item, src) {
+async function openHistoryCompare(item, src) {
+  // src 可能为空(卡片只加载了缩略图): 从落盘路径补读原图
+  if (!src && item && item.savedPath) {
+    if (item.kind === 'video') { src = item.url || ''; }
+    else src = (await cachedReadFile(item.savedPath)) || '';
+  }
+  if (!src) { showToast('图片尚未加载完成，请稍后重试', 'warn'); return; }
   // 无基准 A 时，设当前图为 A（高亮提示下一张作 B）
   if (!state.historyCompareA) {
     state.historyCompareA = { item, src };
