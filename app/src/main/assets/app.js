@@ -1269,16 +1269,28 @@ function renderProfileList() {
 // ===== 设置 =====
 function loadSettings() {
   loadProfiles();
-  state.size = localStorage.getItem('gpt_size') || '1024x1024';
-  state.quality = localStorage.getItem('gpt_quality') || 'medium';
-  state.format = localStorage.getItem('gpt_format') || 'png';
+  // 枚举型参数一律走白名单: 存量数据(旧版本/手工改/迁移错误)里的非法值会原样发给上游,
+  // 表现为 400 或"参数被忽略"(例如 format='jpg' 上游不认, 静默按 png 返回)
+  const pickEnum = function (val, allowed, fallback) {
+    return allowed.indexOf(val) >= 0 ? val : fallback;
+  };
+  const ENUM_QUALITY = ['auto', 'low', 'medium', 'high'];
+  const ENUM_FORMAT = ['png', 'jpeg', 'webp'];
+  const ENUM_STYLE = ['', 'vivid', 'natural', 'anime', 'watercolor', 'oil-painting', '3d-render'];
+  const ENUM_BG = ['auto', 'opaque', 'transparent'];
+  const ENUM_MOD = ['auto', 'low'];
+  const ENUM_FID = ['auto', 'low', 'high'];
+  const _sizeRaw = localStorage.getItem('gpt_size') || '1024x1024';
+  state.size = /^\d{1,4}x\d{1,4}$/.test(_sizeRaw) ? _sizeRaw : '1024x1024';
+  state.quality = pickEnum(localStorage.getItem('gpt_quality') || 'medium', ENUM_QUALITY, 'medium');
+  state.format = pickEnum(localStorage.getItem('gpt_format') || 'png', ENUM_FORMAT, 'png');
   // n 只应有 1/2/4(UI 只有这三个按钮), 但 localStorage 可能被旧版本或手工改污染:
   // 一旦读到 100 就会一次性发起 100 次计费请求 —— 这里收敛到最近一级
   const _savedN = parseInt(localStorage.getItem('gpt_n') || '1', 10);
   state.n = [1, 2, 4].indexOf(_savedN) >= 0 ? _savedN : 1;
   state.seed = localStorage.getItem('gpt_seed') || '';
   state.negativePrompt = localStorage.getItem('gpt_negPrompt') || '';
-  state.style = localStorage.getItem('gpt_style') || '';
+  state.style = pickEnum(localStorage.getItem('gpt_style') || '', ENUM_STYLE, '');
 
   // 裸 JSON.parse 遇到损坏数据会抛错并中断整个 DOMContentLoaded → 白屏, 统一兜底
   state.customSizes = safeParseJSON('gpt_customSizes', []);
@@ -1303,10 +1315,13 @@ function loadSettings() {
   if (seedEl) seedEl.value = state.seed;
   if (negEl) negEl.value = state.negativePrompt;
   // 高级参数
-  state.background = localStorage.getItem('gpt_background') || 'auto';
-  state.moderation = localStorage.getItem('gpt_moderation') || 'auto';
-  state.inputFidelity = localStorage.getItem('gpt_inputFidelity') || 'auto';
-  state.outputCompression = localStorage.getItem('gpt_outputCompression') || '';
+  state.background = pickEnum(localStorage.getItem('gpt_background') || 'auto', ENUM_BG, 'auto');
+  state.moderation = pickEnum(localStorage.getItem('gpt_moderation') || 'auto', ENUM_MOD, 'auto');
+  state.inputFidelity = pickEnum(localStorage.getItem('gpt_inputFidelity') || 'auto', ENUM_FID, 'auto');
+  // 压缩率必须是 0~100 的整数串, 非法值一律清空(不传该参数)
+  const _compRaw = localStorage.getItem('gpt_outputCompression') || '';
+  const _compN = parseInt(_compRaw, 10);
+  state.outputCompression = (_compRaw !== '' && !isNaN(_compN)) ? String(Math.max(0, Math.min(100, _compN))) : '';
   state.userIdentifier = localStorage.getItem('gpt_userIdentifier') || '';
   var compEl = document.getElementById('compressionInput');
   var uidEl = document.getElementById('userIdentifierInput');
