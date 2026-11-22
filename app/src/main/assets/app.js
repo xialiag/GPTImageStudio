@@ -1282,9 +1282,16 @@ function switchProfile(idx) {
 }
 
 function addProfile() {
+  const MAX_PROFILES = 8;   // 无上限会让 localStorage 无界增长, 设置页也无限变长
+  if (state.profiles.length >= MAX_PROFILES) {
+    showToast('最多 ' + MAX_PROFILES + ' 个配置，请先删除一个', 'warn');
+    return;
+  }
   showInputDialog('配置名称', '配置 ' + (state.profiles.length + 1), '输入配置名称', (name) => {
     if (!name) return;
-    state.profiles.push({ name: name, baseUrl: 'https://api.openai.com', apiKey: '', model: 'gpt-image-1', apiMode: 'responses' });
+    const cleanName = String(name).trim().slice(0, 40);   // 限长, 避免超长名字撑坏列表布局
+    if (!cleanName) return;
+    state.profiles.push({ name: cleanName, baseUrl: 'https://api.openai.com', apiKey: '', model: 'gpt-image-1', apiMode: 'responses' });
     state.activeProfile = state.profiles.length - 1;
     saveProfiles();
     loadSettings();
