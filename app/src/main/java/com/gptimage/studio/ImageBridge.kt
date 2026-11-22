@@ -515,6 +515,16 @@ class ImageBridge(
         // 不在主线程 awaitTermination —— onDestroy 阻塞会造成 ANR, 任务完成时 postResult 已被 released 丢弃。
         fileIo.shutdown()
         networkIo.shutdown()
+        // backPressedCallback 是 runOnUiThread + evaluateJavascript 的回调; WebView 已销毁时
+        // 评做回调不会触发, 不清空会残留一个持有旧 Activity 的闭包
+        backPressedCallback = null
+        // OkHttp 的 ConnectionPool 与 Dispatcher 线程池同样需要回收: 单例不 shutdown 会
+        // 跨越 Activity 重建一直存活(连接池里的 socket + 空闲线程都算泄漏)
+        runCatching {
+            sharedClient?.dispatcher?.executorService?.shutdown()
+            sharedClient?.connectionPool?.evictAll()
+        }
+        sharedClient = null
     }
 
     // ===== 异步落盘/读图桥 (大 base64/大文件走后台线程, 避免同步桥阻塞 JS 主线程) =====
