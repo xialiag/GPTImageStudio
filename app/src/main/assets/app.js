@@ -2342,18 +2342,27 @@ async function addRefImage(b64, name, mime) {
 
 /** 把参考图落盘到私有目录并记入参考图历史(异步桥: 同步版会卡 JS 线程)。
  *  addRefImage 与画板导出共用。 */
+// 参考图历史的读-改-写必须串行: 多选图片/paste 与画布保存可能并发,
+// 各读各写会互相覆盖(后写的把先写的那条冲掉, 而文件已在磁盘上 → 孤儿文件)
+let _refHistoryWriteQueue = Promise.resolve();
+
 async function saveRefToHistoryAndDisk(b64, name, mime) {
   if (!b64 || !hasNativeBridge() || !NativeBridge.saveToPrivateDirAsync) return;
+  const ext = mime === 'image/jpeg' ? 'jpg' : (mime === 'image/webp' ? 'webp' : (mime === 'image/gif' ? 'gif' : 'png'));
+  const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' + ext;
+  let saved = '';
   try {
-    // 扩展名跟随真实 mime: 一律 .png 会让 JPEG/WebP 参考图的扩展名与内容不符
-    const ext = mime === 'image/jpeg' ? 'jpg' : (mime === 'image/webp' ? 'webp' : (mime === 'image/gif' ? 'gif' : 'png'));
-    const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' + ext;
-    const saved = await bridgeInvoke('saveToPrivateDirAsync', b64, refName).catch(() => '');
-    if (!saved) return;
+    saved = await bridgeInvoke('saveToPrivateDirAsync', b64, refName).catch(() => '');
+  } catch (e) {
+    jsLog('W', 'Ref', '参考图落盘失败: ' + (e && e.message));
+    return;
+  }
+  if (!saved) return;
+  const hash = simpleHash(b64);
+  _refHistoryWriteQueue = _refHistoryWriteQueue.then(function () {
     let rh = [];
     try { rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]'); } catch (e) {}
     // 同张参考图(按内容指纹)去重: 重复则删除旧文件并移到最前, 不重复落盘
-    const hash = simpleHash(b64);
     const dup = rh.findIndex(function (x) { return x.hash === hash; });
     if (dup >= 0) {
       const old = rh[dup];
@@ -2368,7 +2377,11 @@ async function saveRefToHistoryAndDisk(b64, name, mime) {
       if (drop && drop.savedPath && NativeBridge.deleteSavedFile) { try { NativeBridge.deleteSavedFile(drop.savedPath); } catch (e) {} }
     }
     safeSetItem('gpt_refHistory', JSON.stringify(rh));
-  } catch (e) { jsLog('W', 'Ref', '参考图落盘失败: ' + e.message); }
+  }).catch(function (e) {
+    // 同 _historyWriteQueue: 链条不能因一次异常永久变 rejected
+    try { jsLog('E', 'Ref', '参考图历史写入失败: ' + (e && e.message)); } catch (_) {}
+  });
+  return _refHistoryWriteQueue;
 }
 
 // 简单内容指纹(参考图去重)
