@@ -90,8 +90,11 @@ object DebugServer {
             val ct = if (path == "/logs" && !query.contains("view=")) "application/json" else "text/html"
             val bodyBytes = body.toByteArray()   // 只编码一次: /logs?tail=1000 可达 2MB, 双份拷贝明显
             val out = sock.getOutputStream()
+            // 不设 Access-Control-Allow-Origin: *  —— 之前任意网页都能跨域读走本机日志
+            // (日志里常有 API Key 片段、prompt、图片 base64), 也对局域网内其它设备完全开放。
+            // 调试用 curl / 浏览器直接打开不受影响(同源不需要 CORS)。
             val headerBytes = ("HTTP/1.1 200 OK\r\nContent-Type: $ct; charset=utf-8\r\n" +
-                "Access-Control-Allow-Origin: *\r\nContent-Length: ${bodyBytes.size}\r\n" +
+                "Cache-Control: no-store\r\nContent-Length: ${bodyBytes.size}\r\n" +
                 "Connection: close\r\n\r\n").toByteArray()
             out.write(headerBytes)
             out.write(bodyBytes)
@@ -124,8 +127,16 @@ object DebugServer {
         return o.toString()
     }
 
+    /** 清空类操作需要一个 token, 避免"随手打开一个网页就把日志清掉"(破坏取证) */
+    private const val CLEAR_TOKEN = "gptimage-clear"
+
     private fun logsJson(query: Map<String, String>): String {
-        if (query["clear"] == "1") { Logger.clear(); return "[]" }
+        if (query["clear"] == "1") {
+            if (query["token"] != CLEAR_TOKEN) {
+                return "[{\"seq\":0,\"t\":\"\",\"l\":\"E\",\"tag\":\"DebugServer\",\"m\":\"clear 需要 token 参数\"}]"
+            }
+            Logger.clear(); return "[]"
+        }
         val tail = query["tail"]?.toIntOrNull() ?: 200
         val after = query["after"]?.toLongOrNull()
         val lines = if (after != null) Logger.after(after) else Logger.recent(tail)
