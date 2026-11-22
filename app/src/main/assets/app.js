@@ -1056,6 +1056,7 @@ async function loadImageModels() {
   const key = (state.baseUrl || '') + '|' + (state.apiKey || '');
   // 配置未变且已加载 → 不重复网络请求, 只渲染(避免切 tab 每次都拉 /v1/models 造成延迟)
   if (key === state._modelsKey && state.imageModels && (state.imageModels.length || state.videoModels.length)) {
+    ensureModelUsable();
     renderImageModelMenu();
     syncCustomSelect('csModel', 'model', state.model);
     return;
@@ -1068,8 +1069,24 @@ async function loadImageModels() {
     state._modelsKey = '';
     showToast(e.message || '模型列表获取失败', 'error');
   }
+  ensureModelUsable();
   renderImageModelMenu();
   syncCustomSelect('csModel', 'model', state.model);
+}
+
+/**
+ * 保证 state.model 在当前配置的模型列表里; 不在就回落到同类第一个。
+ * 切换配置后 p.model 仍是旧配置的模型名, 直接发出去上游会 404(model not found),
+ * 而错误信息常常只说"模型不存在", 用户不会想到是配置切换导致的。
+ */
+function ensureModelUsable() {
+  const list = state.taskType === 'video' ? state.videoModels : state.imageModels;
+  if (!list || !list.length) return;          // 列表为空(getModels 失败)时不动, 保留用户手填的模型
+  if (list.indexOf(state.model) >= 0) return;
+  const old = state.model;
+  state.model = list[0];
+  saveProfiles();                              // 回落结果要持久化, 否则重载后仍指向不存在的模型
+  jsLog('W', 'Model', '模型 ' + old + ' 不在当前配置的列表中, 已回落为 ' + state.model);
 }
 
 // 渲染 LLM 模型菜单
