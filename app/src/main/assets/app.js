@@ -1560,9 +1560,14 @@ window.addEventListener('pagehide', flushPendingSettings);
 
 // BaseURL 输入时实时刷新"实际请求地址"预览, 让用户在保存前就能看出拼错了
 document.addEventListener('input', function (e) {
-  if (e.target && e.target.id === 'baseUrlInput') {
+  if (!e.target) return;
+  if (e.target.id === 'baseUrlInput') {
     state.baseUrl = e.target.value.replace(/\/+$/, '');
     updateUrlPreview();
+  } else if (e.target.id === 'apiKeyInput') {
+    // 必须实时同步: 原来只靠 focusout 落盘, 用户填完 key 直接点生成(不触发 blur)
+    // 会拿旧 key 发请求 → 401 或打到别的账号, 且用户完全看不出原因
+    state.apiKey = e.target.value.trim();
   }
 });
 
