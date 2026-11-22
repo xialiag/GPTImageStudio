@@ -5242,7 +5242,8 @@ function getAllPresets() {
 let _presetPromptsLoaded = false;
 function loadPresetPrompts() {
   if (_presetPromptsLoaded) return;
-  _presetPromptsLoaded = true;
+  // 注意: 标志位只在【成功】时置位。原来在 try 开头就置 true, 一旦读取/解析失败,
+  // 预设库会永久显示为空(后续每次调用都因标志已置而直接 return), 与模型列表是同一类坑
   try {
     if (typeof NativeBridge !== 'undefined' && NativeBridge.loadFenjuePresets) {
       const raw = NativeBridge.loadFenjuePresets();
@@ -5250,12 +5251,15 @@ function loadPresetPrompts() {
       state.presetPrompts = Array.isArray(data) ? data.filter(function (x) {
         return x && safePromptId(x.id) && x.name && x.prompt;
       }) : [];
+      _presetPromptsLoaded = true;
     } else {
+      // 桥不存在(浏览器预览): 不必重试
       state.presetPrompts = [];
+      _presetPromptsLoaded = true;
     }
   } catch (e) {
     state.presetPrompts = [];
-    console.error('loadFenjuePresets error', e);
+    jsLog('E', 'Prompts', '预设焚决加载失败: ' + (e && e.message));
   }
 }
 
