@@ -2429,7 +2429,9 @@ function makeRefThumb(b64, mime, cb) {
       c.width = w; c.height = h;
       c.getContext('2d').drawImage(img, 0, 0, w, h);
       const url = c.toDataURL('image/jpeg', 0.75);
-      if (_refThumbCache.size > 40) {   // 上限, 避免大量参考图累积
+      // 上限要覆盖历史页条目数(120) + 参考图历史(60), 否则滚动到底再回来缩略图会全部重算
+      // (每张都要重新解码原图再缩放, 是历史页滚动卡顿的主因)
+      if (_refThumbCache.size > 200) {
         const first = _refThumbCache.keys().next().value;
         _refThumbCache.delete(first);
       }
