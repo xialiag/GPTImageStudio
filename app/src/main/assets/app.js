@@ -3224,14 +3224,15 @@ async function generateVideo(prompt) {
   const body = buildVideoBody(prompt, driver);
   const submit = await submitVideoTask(body);
   const r = resolveVideoResult(submit);
-  if (r) return { ...r, kind: 'video', mime: 'video/mp4', duration: state.video.duration, prompt: prompt, model: state.model };
+  const snapDur = (state._genParams && state._genParams.videoDuration) || state.video.duration;
+  if (r) return { ...r, kind: 'video', mime: 'video/mp4', duration: snapDur, prompt: prompt, model: state.model };
   const id = submit.id || submit.task_id || submit.request_id || submit.vid || '';
   if (!id) throw new Error('视频任务未返回任务 ID: ' + JSON.stringify(submit).slice(0, 200));
   const pollUrl = videoEndpoint().replace(/\/$/, '') + '/' + encodeURIComponent(String(id));
   const done = await pollVideoTask(pollUrl, id);
   const res = resolveVideoResult(done);
   if (!res || !res.url) throw new Error('未能从任务结果解析视频地址: ' + JSON.stringify(done).slice(0, 200));
-  return { ...res, kind: 'video', mime: 'video/mp4', duration: state.video.duration, prompt: prompt, model: state.model };
+  return { ...res, kind: 'video', mime: 'video/mp4', duration: snapDur, prompt: prompt, model: state.model };
 }
 
 // ===== 任务类型切换 (图像 / 视频) =====
@@ -3678,6 +3679,9 @@ function snapshotGenParams() {
     n: state.n, negativePrompt: state.negativePrompt,
     background: state.background, moderation: state.moderation,
     inputFidelity: state.inputFidelity, outputCompression: state.outputCompression,
+    // 视频参数同样要快照: 原来 duration 是在生成完成时读 state.video.duration,
+    // 用户中途改了时长, 历史里记的就是没生效过的那个值
+    videoDuration: state.video.duration, videoRatio: state.video.ratio, videoFps: state.video.fps,
   };
 }
 
