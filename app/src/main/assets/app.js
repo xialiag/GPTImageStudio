@@ -1681,8 +1681,10 @@ function updateApiStatus() {
     if (btn) btn.disabled = false;
   } else {
     dot.classList.remove('ok');
-    text.textContent = '未配置 API Key';
-    if (btn) btn.disabled = true;
+    text.textContent = '未配置 API Key（点击生成可直接前往配置）';
+    // 不禁用: 禁用后点击毫无反馈, 首次使用的用户不知道要去哪里配置。
+    // 由 generate() 里的守卫负责跳转(见 gotoConfigForMissingKey)
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -3087,6 +3089,19 @@ function openRefComparePreview() {
 }
 
 // ===== 生成: 分阶段进度反馈 + 心跳守护(防"生成中无响应"体感) =====
+/** 缺 API Key 时把用户直接送到配置处, 而不是只弹一句"请先配置"然后什么都不做 */
+function gotoConfigForMissingKey() {
+  showToast('请先填写 API Key（已为你打开设置页）', 'warn');
+  try { switchTab('settings'); } catch (e) {}
+  setTimeout(function () {
+    const el = document.getElementById('apiKeyInput');
+    if (!el) return;
+    try { el.focus(); } catch (e) {}
+    // 滚到可见区: 设置页较长, key 输入框可能在首屏之外
+    try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+  }, 260);
+}
+
 /** 生成/反推前把输入框里的即时值同步到 state(不写盘、不重绘) */
 function syncLiveInputsBeforeRequest() {
   const pairs = [
@@ -3116,7 +3131,7 @@ async function generate() {
   // 生成前从输入框刷新"会被立即用于请求"的字段: 这些原来只在 focusout 落盘,
   // 用户填完直接点生成(焦点移到按钮)时 WebView 的 focusout 时机不稳 → 用旧值发请求
   syncLiveInputsBeforeRequest();
-  if (!state.apiKey) { showToast('请先配置 API Key', 'error'); return; }
+  if (!state.apiKey) { gotoConfigForMissingKey(); return; }
 
   const prompt = document.getElementById('promptInput').value.trim();
   if (!prompt) { showToast('请输入提示词', 'error'); document.getElementById('promptInput').focus(); return; }
