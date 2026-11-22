@@ -6139,6 +6139,12 @@ function showAiGenerateDialog() {
 async function doAiGenerate(topic, cat, count) {
   const cfg = getLlmConfig();
   if (!cfg.apiKey) { showToast('请先配置 LLM API Key', 'error'); return; }
+  // 走统一 AI 任务锁: 这个入口原来没走 runAiTask, 反复点「AI 生成焚决」会并发多次
+  // 计费 LLM 请求, 且结果互相覆盖
+  return runAiTask('AI 生成焚决', function () { return __impl_doAiGenerate(topic, cat, count, cfg); });
+}
+
+async function __impl_doAiGenerate(topic, cat, count, cfg) {
   showToast('AI 正在生成 ' + count + ' 条焚决...');
   try {
     const url = apiUrl(cfg.baseUrl, '/chat/completions');
