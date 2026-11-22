@@ -35,6 +35,9 @@ const state = {
   // 视频端点也是"按服务商隔离"的配置(各家中转路径不同), 不能全局共享
   get videoEndpoint() { const v = this.profiles[this.activeProfile]?.videoEndpoint; return v == null ? '' : v; },
   set videoEndpoint(v) { if (this.profiles[this.activeProfile]) this.profiles[this.activeProfile].videoEndpoint = (v || ''); },
+  // 参数策略(是否发送 seed/negative_prompt/style 这类 relay 扩展)同样是按中转站的行为差异
+  get requestPolicy() { const v = this.profiles[this.activeProfile]?.requestPolicy; return (v === 'relay' || v === 'standard') ? v : 'standard'; },
+  set requestPolicy(v) { if (this.profiles[this.activeProfile]) this.profiles[this.activeProfile].requestPolicy = (v === 'relay' ? 'relay' : 'standard'); },
   // AI 生成焚决预设提示词 (可编辑)
   aiPresetPrompt: '',
   // AI 优化提示词预设 (可编辑)
@@ -112,8 +115,7 @@ const state = {
   promptLibView: 'mine',
   // 输出目录（Android 相册保存由系统决定，此项仅记录/透传）
   outputDir: '',
-  // 参数策略: standard(OpenAI标准) | relay(兼容中转扩展)
-  requestPolicy: 'standard',
+  // 参数策略由上面的 getter/setter 提供(按 profile 隔离)
   // 当前激活 workspace id
   activeWorkspaceId: 'w0',
   // 工作区标签列表
@@ -1428,7 +1430,15 @@ function loadSettings() {
   var outEl = document.getElementById('outputDirInput');
   if (outEl) outEl.value = state.outputDir;
   // 参数策略
-  state.requestPolicy = localStorage.getItem('gpt_requestPolicy') || 'standard';
+  // 兼容旧版全局键: 一次性迁移到当前 profile
+  try {
+    const legacyPolicy = localStorage.getItem('gpt_requestPolicy');
+    if (legacyPolicy != null) {
+      if (!state.profiles[state.activeProfile]?.requestPolicy) state.requestPolicy = legacyPolicy;
+      localStorage.removeItem('gpt_requestPolicy');
+      saveProfiles();
+    }
+  } catch (e) {}
   document.querySelectorAll('.req-policy-btn').forEach(function(b) {
     b.classList.toggle('active', b.dataset.val === state.requestPolicy);
   });
@@ -2340,7 +2350,7 @@ function clearDebugLogs() {
 // ===== 参数策略 =====
 function setRequestPolicy(val) {
   state.requestPolicy = val;
-  safeSetItem('gpt_requestPolicy', val);
+  saveProfiles();   // 策略跟随配置, 不写全局
   document.querySelectorAll('.req-policy-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.val === val);
   });
