@@ -467,7 +467,7 @@ class ImageBridge(
         return try {
             val dir = File(activity.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "GPTImageStudio")
             dir.mkdirs()
-            val file = File(dir, filename)
+            val file = File(dir, safeFileName(filename))
             FileOutputStream(file).use { it.write(bytes) }
             file
         } catch (e: Exception) {
@@ -594,6 +594,20 @@ class ImageBridge(
         }
     }
 
+    /**
+     * 文件名净化: filename 来自 JS, 含 "/" 或 ".." 时 File(dir, filename) 会跳出目标目录
+     * (例如 filename="../../shared_prefs/x.xml" 能覆盖应用私有配置)。
+     * 只保留最后一段并去掉危险字符。
+     */
+    private fun safeFileName(name: String?): String {
+        val raw = (name ?: "").trim().substringAfterLast('/').substringAfterLast('\\')
+        val cleaned = raw.replace(Regex("[\u0000-\u001f]"), "").trim()
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+            return "GPTImage_" + System.currentTimeMillis() + ".png"
+        }
+        return cleaned
+    }
+
     private fun defaultSaveDirFile(): File {
         val f = File(activity.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "GPTImageStudio")
         f.mkdirs()
@@ -696,7 +710,7 @@ class ImageBridge(
             val bytes = Base64.decode(base64Data, Base64.DEFAULT)
             val target = normalizeSaveDir(dir)
             target.mkdirs()
-            val file = File(target, filename)
+            val file = File(target, safeFileName(filename))
             FileOutputStream(file).use { it.write(bytes) }
             Log.i(TAG, "Saved to dir: ${file.absolutePath}")
             true
@@ -714,7 +728,7 @@ class ImageBridge(
                 val bytes = downloadBytes(imageUrl)
                 val target = normalizeSaveDir(dir)
                 target.mkdirs()
-                val file = File(target, filename)
+                val file = File(target, safeFileName(filename))
                 FileOutputStream(file).use { it.write(bytes) }
                 Logger.i(TAG, "已保存到目录(async): ${file.absolutePath} ${bytes.size}B")
                 postResult(requestId, JSONObject().apply { put("result", true) }.toString())
@@ -732,7 +746,7 @@ class ImageBridge(
             val bytes = downloadBytes(imageUrl)
             val target = normalizeSaveDir(dir)
             target.mkdirs()
-            val file = File(target, filename)
+            val file = File(target, safeFileName(filename))
             FileOutputStream(file).use { it.write(bytes) }
             true
         } catch (e: Exception) {
