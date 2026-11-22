@@ -480,6 +480,10 @@ class ImageBridge(
     // ===== 删除落盘文件(用户删除历史时) =====
     @JavascriptInterface
     fun deleteSavedFile(path: String): Boolean {
+        if (!isSafeAppFilePath(path)) {
+            Logger.w(TAG, "拒绝删除非应用目录文件: $path")
+            return false
+        }
         return try {
             val f = File(path)
             if (f.exists()) { f.delete(); true } else false
@@ -533,6 +537,11 @@ class ImageBridge(
     fun readSavedFileAsync(requestId: String, path: String) {
         submitIo(requestId) {
             try {
+                if (!isSafeAppFilePath(path)) {
+                    Logger.w(TAG, "拒绝读取非应用目录文件: $path")
+                    postResult(requestId, JSONObject().apply { put("result", "") }.toString())
+                    return@submitIo
+                }
                 val f = File(path)
                 if (!f.exists()) {
                     postResult(requestId, JSONObject().apply { put("result", "") }.toString())
@@ -591,6 +600,27 @@ class ImageBridge(
         } catch (e: Exception) {
             Log.w(TAG, "保存路径解析失败, 回退默认目录: ${e.message}")
             defaultSaveDirFile()
+        }
+    }
+
+    /**
+     * 读/删文件的路径守卫。
+     * deleteSavedFile / readSavedFileAsync 原来接受任意绝对路径 —— 只要 JS 侧有一处注入
+     * (本项目已知有多个注入面), 就能读走应用私有配置(key/目录), 甚至删掉任意可写文件。
+     * 只允许应用私有图片目录与相册缓存目录下的文件。
+     */
+    private fun isSafeAppFilePath(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        return try {
+            val f = File(path).canonicalFile
+            val roots = listOfNotNull(
+                File(activity.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "GPTImageStudio"),
+                activity.getExternalFilesDir(null)?.resolve("GPTImageStudio"),
+                activity.cacheDir
+            ).mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+            roots.any { r -> f.path == r.path || f.path.startsWith(r.path + File.separator) }
+        } catch (e: Exception) {
+            false
         }
     }
 
