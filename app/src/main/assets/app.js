@@ -1236,6 +1236,9 @@ function resetSessionImages() {
 /** profile 变更后需要刷新的全部"按配置隔离"的 UI 与数据(三个模型列表 + 配置展示) */
 function refreshProfileScopedUI() {
   renderLlmConfig();
+  // modelMeta 是全局累积的模型元数据(model_type/driver 分类依据); 不同配置的同名模型
+  // 类型可能不同, 不清空会让新配置沿用旧配置的 driver 判定 → 发错请求格式
+  state.modelMeta = {};
   loadImageModels();
   loadLlmModels();
   loadVisionModels();
