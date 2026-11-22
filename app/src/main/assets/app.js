@@ -2366,7 +2366,10 @@ async function saveRefToHistoryAndDisk(b64, name, mime) {
     const dup = rh.findIndex(function (x) { return x.hash === hash; });
     if (dup >= 0) {
       const old = rh[dup];
-      if (old && old.savedPath && NativeBridge.deleteSavedFile) { try { NativeBridge.deleteSavedFile(old.savedPath); } catch (e) {} }
+      if (old && old.savedPath && NativeBridge.deleteSavedFile) {
+        try { NativeBridge.deleteSavedFile(old.savedPath); } catch (e) {}
+        invalidateFileCache(old.savedPath);   // 删了文件必须同时清读图缓存, 否则缓存里的旧图会一直命中
+      }
       rh.splice(dup, 1);
     }
     rh.unshift({ savedPath: saved, name: name || '参考图', mime: mime || 'image/png', ts: Date.now(), hash: hash });
@@ -2374,7 +2377,10 @@ async function saveRefToHistoryAndDisk(b64, name, mime) {
     const MAX_REF_HIST = 60;
     while (rh.length > MAX_REF_HIST) {
       const drop = rh.pop();
-      if (drop && drop.savedPath && NativeBridge.deleteSavedFile) { try { NativeBridge.deleteSavedFile(drop.savedPath); } catch (e) {} }
+      if (drop && drop.savedPath && NativeBridge.deleteSavedFile) {
+        try { NativeBridge.deleteSavedFile(drop.savedPath); } catch (e) {}
+        invalidateFileCache(drop.savedPath);
+      }
     }
     safeSetItem('gpt_refHistory', JSON.stringify(rh));
   }).catch(function (e) {
