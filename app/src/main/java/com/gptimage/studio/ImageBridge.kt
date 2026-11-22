@@ -91,6 +91,7 @@ class ImageBridge(
     fun httpRequest(requestId: String, url: String, method: String, headersJson: String, bodyJson: String) {
         submitNet(requestId) {
             try {
+                assertHttpUrl(url)
                 Logger.i(TAG, "HTTP $method $url")
                 if (bodyJson.isNotEmpty() && bodyJson.length < 500) Logger.i(TAG, "BODY $bodyJson")
                 val client = getOkHttpClient()
@@ -160,6 +161,7 @@ class ImageBridge(
     fun httpRequestMultipart(requestId: String, url: String, method: String, headersJson: String, multipartJson: String) {
         submitNet(requestId) {
             try {
+                assertHttpUrl(url)
                 Logger.i(TAG, "HTTP(multipart) $method $url")
                 val client = getOkHttpClient()
                 val mp = JSONObject(multipartJson)
@@ -411,6 +413,7 @@ class ImageBridge(
 
     // 下载图片二进制 (保存到目录用)
     private fun downloadBytes(url: String): ByteArray {
+        assertHttpUrl(url)
         val client = getOkHttpClient().newBuilder()
             .readTimeout(3, TimeUnit.MINUTES)   // 大图/视频下载需要独立的长读超时
             .build()
@@ -600,6 +603,18 @@ class ImageBridge(
         } catch (e: Exception) {
             Log.w(TAG, "保存路径解析失败, 回退默认目录: ${e.message}")
             defaultSaveDirFile()
+        }
+    }
+
+    /**
+     * 网络 URL 守卫: 只允许 http/https。
+     * 原来 httpRequest / downloadBytes 直接用 JS 传来的 url 建请求, file:// content:// intent://
+     * 等 scheme 会交给 OkHttp/系统处理(部分会抛异常暴露路径, 部分有额外语义), 统一挡在入口。
+     */
+    private fun assertHttpUrl(url: String) {
+        val u = url.trim()
+        if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) {
+            throw IllegalArgumentException("仅支持 http/https 地址: " + u.take(80))
         }
     }
 
