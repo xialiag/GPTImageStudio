@@ -2518,7 +2518,8 @@ async function __impl_reversePromptFromImage(img) {
   showToast('正在反推提示词...');
   // 迭代完善: 只有"同一张图"且"没生成"再次点反推时, 才带上上次反推提示词让 LLM 完善它(不改预设)
   const lastPrompt = state.lastReversePrompt;
-  const isIterate = !!lastPrompt && state.lastReverseRef === img.b64;
+  // 用内容指纹比较而非整串 base64: 4MB 字符串逐字符比较既慢, lastReverseRef 又会常驻一份副本
+  const isIterate = !!lastPrompt && !!img.b64 && state.lastReverseRef === simpleHash(img.b64);
   try {
     const url = apiUrl(state.visionBaseUrl, '/chat/completions');
     const messages = [
@@ -2580,7 +2581,7 @@ async function __impl_reversePromptFromImage(img) {
     const finalPrompt = content.trim();
     // 记录为"上一次反推提示词"供下次迭代完善
     state.lastReversePrompt = finalPrompt;
-    state.lastReverseRef = img.b64;
+    state.lastReverseRef = img.b64 ? simpleHash(img.b64) : '';
     promptInput.value = finalPrompt;
     document.getElementById('charCount').textContent = finalPrompt.length;
     showToast(isIterate ? '已基于上次完善反推提示词' : '反推完成，已填入提示词');
