@@ -999,10 +999,23 @@
   // ===== 保存 / 关闭 =====
   function save() {
     if (!S || !S.image) return;
-    const b64 = exportDataURL();
-    const maskB64 = exportMaskB64();
     const cb = S.onSave;
-    close();
+    // 必须先导出成功再关闭编辑器: 原实现是"先 close()(=S=null) 再回调",
+    // 导出或回调只要抛一次异常, 用户的蒙版/标注/文字就全没了, 而且画布已经关掉没法重试
+    let b64 = '', maskB64 = null;
+    try {
+      b64 = exportDataURL();
+      maskB64 = exportMaskB64();
+    } catch (err) {
+      console.error('CanvasEditor export error', err);
+      if (typeof showToast === 'function') showToast('导出失败，已保留画布内容，可重试保存', 'error');
+      return;   // 不关闭, 用户还能重试
+    }
+    if (!b64) {
+      if (typeof showToast === 'function') showToast('导出为空，已保留画布内容，可重试保存', 'error');
+      return;
+    }
+    close();   // 只有导出成功后才关闭
     if (typeof cb === 'function') {
       try { cb(b64, maskB64); } catch (err) { console.error('CanvasEditor onSave error', err); }
     }
