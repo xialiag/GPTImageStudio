@@ -1433,6 +1433,16 @@ function saveSettings() {
   if (apiKeyEl) state.apiKey = apiKeyEl.value.trim();
   // model 由自定义下拉控制,无需从 select 读
   state.seed = document.getElementById('seedInput') ? document.getElementById('seedInput').value : '';
+  // seed 超 int32 范围时给出明确提示并清空: 静默丢弃会让用户以为设了种子却复现不出同一张图
+  if (state.seed !== '') {
+    const _sd = parseInt(state.seed, 10);
+    if (isNaN(_sd) || _sd < 0 || _sd > 2147483647) {
+      state.seed = '';
+      const _se = document.getElementById('seedInput');
+      if (_se) _se.value = '';
+      showToast('种子需为 0~2147483647 的整数，已清空', 'warn');
+    }
+  }
   state.negativePrompt = document.getElementById('negPromptInput') ? document.getElementById('negPromptInput').value : '';
 
   saveProfiles();
@@ -3603,7 +3613,11 @@ function curExt() {
 function safeSeed() {
   if (state.seed === '' || state.seed === null || state.seed === undefined) return null;
   const n = parseInt(state.seed, 10);
-  return isNaN(n) ? null : n;
+  if (isNaN(n)) return null;
+  // 多数上游把 seed 当 32 位有符号整数: 超出范围会 400 或被静默截断成另一个种子
+  // (用户按 seed 复现图片时会莫名得不到同一张图)
+  if (n < 0 || n > 2147483647) return null;
+  return n;
 }
 
 
