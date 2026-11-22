@@ -360,6 +360,42 @@ function errorMessageOf(data, resp) {
   return snippet ? status + ' — ' + snippet : status;
 }
 
+/**
+ * 给常见 HTTP 状态补一条"该做什么"的提示。
+ * 上游原始文案(invalid_api_key / insufficient_quota ...)对用户没有可操作性,
+ * 直接展示等于让用户自己猜; 这里把最常见几种翻译成明确的下一步动作。
+ */
+function actionableHintOf(resp, rawMsg) {
+  const code = resp && resp.status;
+  const m = String(rawMsg || '').toLowerCase();
+  if (code === 401 || /invalid.?api.?key|unauthor|invalid.?token/.test(m)) {
+    return 'API Key 无效或已过期 —— 请到设置页重新填写';
+  }
+  if (code === 403 || /insufficient.?quota|billing|balance|余额|欠费/.test(m)) {
+    return '权限不足或余额不足 —— 请检查账户余额与该 Key 的模型权限';
+  }
+  if (code === 429 || /rate.?limit|too many requests|quota exceeded/.test(m)) {
+    return '请求过于频繁或已达配额 —— 请稍等再试，或降低生成张数 n';
+  }
+  if (code === 404 || /model.?not.?found|does not exist|no such model/.test(m)) {
+    return '模型不存在 —— 当前配置下没有该模型，请重新选择模型';
+  }
+  if (code === 400 || /invalid.?parameter|unknown_parameter|unsupported/.test(m)) {
+    return '请求参数不被该中转支持 —— 可尝试在设置里切换"参数策略"，或改用更基础的参数';
+  }
+  if (code === 413) return '请求体过大 —— 参考图/蒙版太大了，请减少数量或压缩图片';
+  if (code >= 500) return '上游服务异常 —— 稍后重试；若持续失败请换个中转或模型';
+  return '';
+}
+
+/** 统一的"非 200 就抛错"入口: 原始文案 + 可操作建议 */
+function throwIfNotOk(resp, data) {
+  if (resp.status === 200) return;
+  const raw = errorMessageOf(data, resp);
+  const hint = actionableHintOf(resp, raw);
+  throw new Error(hint ? (raw + '\n→ ' + hint) : raw);
+}
+
 async function apiRequest(url, method, headers, body) {
   console.log('[API] ' + method + ' ' + url);
   if (hasNativeBridge()) {
@@ -1721,7 +1757,9 @@ async function testConnection() {
       result.className = 'test-result ok';
       loadImageModels();
     } else {
-      result.textContent = '失败: ' + errorMessageOf(data, resp);
+      const _raw = errorMessageOf(data, resp);
+      const _hint = actionableHintOf(resp, _raw);
+      result.textContent = '失败: ' + _raw + (_hint ? '\n→ ' + _hint : '');
       result.className = 'test-result fail';
     }
   } catch (e) {
@@ -2031,7 +2069,9 @@ async function optimizePrompt() {
       document.getElementById('charCount').textContent = optimized.length;
       showToast('提示词已优化');
     } else {
-      showToast('优化失败: ' + errorMessageOf(data, resp), 'error');
+      const _raw2 = errorMessageOf(data, resp);
+      const _hint2 = actionableHintOf(resp, _raw2);
+      showToast('优化失败: ' + _raw2 + (_hint2 ? ' → ' + _hint2 : ''), 'error');
     }
   } catch (e) {
     showToast('优化失败: ' + e.message, 'error');
@@ -2754,7 +2794,7 @@ async function __impl_reversePromptFromImage(img) {
     const data = parseRespJSON(resp);
     if (resp.status !== 200) {
       jsLog('E', 'Vision', '反推HTTP错误 ' + resp.status + ': ' + String(resp.body).slice(0, 600));
-      throw new Error(errorMessageOf(data, resp));
+      throwIfNotOk(resp, data);
     }
     // 兼容 content 为字符串或数组(OpenAI/DeepSeek 风格)
     let content = '';
@@ -2856,7 +2896,7 @@ async function __impl_fillFeaturesFromRef() {
       max_tokens: 1200,
     });
     const data = parseRespJSON(resp);
-    if (resp.status !== 200) { jsLog('E', 'Vision', '填充失败 ' + resp.status + ': ' + String(resp.body).slice(0, 500)); throw new Error(errorMessageOf(data, resp)); }
+    if (resp.status !== 200) { jsLog('E', 'Vision', '填充失败 ' + resp.status + ': ' + String(resp.body).slice(0, 500)); throwIfNotOk(resp, data); }
     let content = '';
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (msg) {
@@ -2936,7 +2976,7 @@ async function __impl_reversePoseFromImage(img) {
     const data = parseRespJSON(resp);
     if (resp.status !== 200) {
       jsLog('E', 'Vision', '姿态反推HTTP错误 ' + resp.status + ': ' + String(resp.body).slice(0, 600));
-      throw new Error(errorMessageOf(data, resp));
+      throwIfNotOk(resp, data);
     }
     let content = '';
     const msg = data.choices && data.choices[0] && data.choices[0].message;
@@ -3040,7 +3080,7 @@ async function __impl_refinePromptWithImage(btn) {
       max_tokens: 1200,
     });
     const data = parseRespJSON(resp);
-    if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
+    throwIfNotOk(resp, data);
     let content = '';
     const msg = data.choices && data.choices[0] && data.choices[0].message;
     if (msg) {
@@ -3341,7 +3381,7 @@ async function submitVideoTask(body) {
   const url = apiUrl(state.baseUrl, videoEndpoint());
   const resp = await apiRequest(url, 'POST', apiJsonHeaders(), body);
   const data = parseRespJSON(resp);
-  if (resp.status >= 400) throw new Error(errorMessageOf(data, resp));
+  throwIfNotOk(resp, data);
   return data;
 }
 
@@ -3353,7 +3393,7 @@ async function pollVideoTask(pollUrl, id, timeoutMs) {
     if (!state.generating) throw new Error('cancel: 用户取消');
     const resp = await apiRequest(apiUrl(state.baseUrl, pollUrl), 'GET', apiJsonHeaders());
     const data = parseRespJSON(resp);
-    if (resp.status >= 400) throw new Error(errorMessageOf(data, resp));
+    throwIfNotOk(resp, data);
     const status = (data.status || data.state || '').toLowerCase();
     const res = resolveVideoResult(data);
     if (res) return { ...data, ...res };
@@ -3890,7 +3930,7 @@ async function parseResponsesImageResponse(resp, prompt, isEdit) {
 // 纯解析 Responses API 响应(不保存历史)
 function parseResponsesImageResponseRaw(resp, prompt) {
   const data = parseRespJSON(resp);
-  if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
+  throwIfNotOk(resp, data);
   const images = [];
   // 必须是数组: 中转返回 {"output":{...}} 或 {"output":"str"} 时 for...of 会直接 TypeError,
   // 用户看到的是"生成失败: data.output is not iterable"这种无法理解的报错
@@ -3933,7 +3973,7 @@ function respMimeOf(data, resp) {
 // 纯解析 Images API 响应(不保存历史)
 function parseImagesResponseRaw(resp, prompt) {
   const data = parseRespJSON(resp);
-  if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
+  throwIfNotOk(resp, data);
   const images = [];
   const respMime = respMimeOf(data, resp);
   // 同 parseResponsesImageResponseRaw: 非数组时 .forEach 抛 "is not a function"
@@ -6303,7 +6343,7 @@ async function __impl_doAiGenerate(topic, cat, count, cfg) {
       max_tokens: count * 400,
     });
     const data = parseRespJSON(resp);
-    if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
+    throwIfNotOk(resp, data);
     const content = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
     if (!content) throw new Error('LLM 未返回内容');
     // 解析 JSON 数组 (去掉 markdown + 兜底抠出数组)
