@@ -32,6 +32,9 @@ const state = {
   set visionBaseUrl(v) { if (this.profiles[this.activeProfile]) this.profiles[this.activeProfile].visionBaseUrl = v; },
   set visionApiKey(v) { if (this.profiles[this.activeProfile]) this.profiles[this.activeProfile].visionApiKey = v; },
   set visionModel(v) { if (this.profiles[this.activeProfile]) this.profiles[this.activeProfile].visionModel = v; },
+  // 视频端点也是"按服务商隔离"的配置(各家中转路径不同), 不能全局共享
+  get videoEndpoint() { const v = this.profiles[this.activeProfile]?.videoEndpoint; return v == null ? '' : v; },
+  set videoEndpoint(v) { if (this.profiles[this.activeProfile]) this.profiles[this.activeProfile].videoEndpoint = (v || ''); },
   // AI 生成焚决预设提示词 (可编辑)
   aiPresetPrompt: '',
   // AI 优化提示词预设 (可编辑)
@@ -1482,7 +1485,15 @@ function loadSettings() {
   renderWsBar();
   // 调式服务器开关状态 + 访问地址
   restoreVideoParams();
-  state.videoEndpoint = localStorage.getItem('gpt_videoEndpoint') || '';
+  // 兼容旧版: 曾用全局 gpt_videoEndpoint; 首次迁移到当前 profile 后删除全局键
+  try {
+    const legacyVep = localStorage.getItem('gpt_videoEndpoint');
+    if (legacyVep != null) {
+      if (!state.videoEndpoint) state.videoEndpoint = legacyVep;
+      localStorage.removeItem('gpt_videoEndpoint');
+      saveProfiles();
+    }
+  } catch (e) {}
   const vepEl = document.getElementById('videoEndpointInput');
   if (vepEl) vepEl.value = state.videoEndpoint;
   // 模型选择是核心操作, 但它位于「参数设置」折叠区内(.param-grid 默认 display:none)。
@@ -3257,7 +3268,7 @@ function videoEndpoint() {
 function setVideoEndpoint(val) {
   const v = (val || '').trim();
   state.videoEndpoint = v;
-  safeSetItem('gpt_videoEndpoint', v);
+  saveProfiles();   // 端点属于当前配置, 写回 profile 而不是全局
 }
 function normalizeVideoDriver(driver) {
   // 未知驱动 → 用通用 OpenAI 视频格式 (最兼容中转的 OpenAI 风格)
