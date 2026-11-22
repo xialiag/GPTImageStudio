@@ -5197,6 +5197,14 @@ function workspaceSnapshot() {
     taskType: state.taskType,
     // 蒙版不进快照(它是画板编辑的临时产物), 但应用时要显式清掉, 否则会污染新工作区
     references: state.references.slice(),
+    // 高级参数与视频参数也必须进快照: 否则切工作区后仍沿用上一个工作区的值,
+    // 与 snapshotGenParams 记录的完整清单不一致
+    background: state.background,
+    moderation: state.moderation,
+    inputFidelity: state.inputFidelity,
+    outputCompression: state.outputCompression,
+    userIdentifier: state.userIdentifier,
+    video: { duration: state.video.duration, ratio: state.video.ratio, fps: state.video.fps },
   };
 }
 
@@ -5223,6 +5231,12 @@ function workspaceApply(snap) {
   // 任务类型/模型随工作区切换(切类型会触发模型合法回落, 之后写回快照的模型)
   if (snap.taskType && snap.taskType !== state.taskType) setTaskType(snap.taskType, false);
   if (snap.model) state.model = snap.model;
+  if (snap.background !== undefined) state.background = snap.background;
+  if (snap.moderation !== undefined) state.moderation = snap.moderation;
+  if (snap.inputFidelity !== undefined) state.inputFidelity = snap.inputFidelity;
+  if (snap.outputCompression !== undefined) state.outputCompression = snap.outputCompression;
+  if (snap.userIdentifier !== undefined) state.userIdentifier = snap.userIdentifier;
+  if (snap.video) state.video = { duration: snap.video.duration, ratio: snap.video.ratio, fps: snap.video.fps };
   const usable = state.taskType === 'video' ? state.videoModels : state.imageModels;
   if (usable.length && !usable.includes(state.model)) state.model = usable[0];
   syncCustomSelect('csModel', 'model', state.model);
