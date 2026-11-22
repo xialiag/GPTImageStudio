@@ -9,3 +9,5 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+release.jks
+keystore.properties
