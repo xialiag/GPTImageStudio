@@ -1272,7 +1272,10 @@ function loadSettings() {
   state.size = localStorage.getItem('gpt_size') || '1024x1024';
   state.quality = localStorage.getItem('gpt_quality') || 'medium';
   state.format = localStorage.getItem('gpt_format') || 'png';
-  state.n = parseInt(localStorage.getItem('gpt_n') || '1');
+  // n 只应有 1/2/4(UI 只有这三个按钮), 但 localStorage 可能被旧版本或手工改污染:
+  // 一旦读到 100 就会一次性发起 100 次计费请求 —— 这里收敛到最近一级
+  const _savedN = parseInt(localStorage.getItem('gpt_n') || '1', 10);
+  state.n = [1, 2, 4].indexOf(_savedN) >= 0 ? _savedN : 1;
   state.seed = localStorage.getItem('gpt_seed') || '';
   state.negativePrompt = localStorage.getItem('gpt_negPrompt') || '';
   state.style = localStorage.getItem('gpt_style') || '';
