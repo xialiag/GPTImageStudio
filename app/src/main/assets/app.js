@@ -473,8 +473,35 @@ function animateThemeIcon() {
 // ===== Profile 管理（多 API 配置）=====
 function loadProfiles() {
   const saved = localStorage.getItem('gpt_profiles');
-  if (saved) { try { state.profiles = JSON.parse(saved); } catch { state.profiles = []; } }
-  state.activeProfile = parseInt(localStorage.getItem('gpt_activeProfile') || '0');
+  // 必须校验是数组: 若被写成对象, 下面的 .length 是 undefined, push/filter 会抛错,
+  // 整个 DOMContentLoaded 中断 → 白屏
+  if (saved) {
+    try {
+      const arr = JSON.parse(saved);
+      state.profiles = Array.isArray(arr) ? arr : [];
+    } catch { state.profiles = []; }
+  }
+  // 逐条规整: apiMode 是枚举(非法值会走错 API 分支), baseUrl/apiKey/model 必须是字符串
+  // (数字/对象会让后续 .replace/.trim 直接抛错)
+  state.profiles = state.profiles.filter(function (p) { return p && typeof p === 'object'; })
+    .map(function (p) {
+      return {
+        ...p,
+        name: typeof p.name === 'string' && p.name ? p.name : '配置',
+        baseUrl: typeof p.baseUrl === 'string' ? p.baseUrl : '',
+        apiKey: typeof p.apiKey === 'string' ? p.apiKey : '',
+        model: typeof p.model === 'string' && p.model ? p.model : 'gpt-image-1',
+        apiMode: (p.apiMode === 'responses' || p.apiMode === 'images') ? p.apiMode : 'responses',
+        llmBaseUrl: typeof p.llmBaseUrl === 'string' ? p.llmBaseUrl : undefined,
+        llmApiKey: typeof p.llmApiKey === 'string' ? p.llmApiKey : undefined,
+        llmModel: typeof p.llmModel === 'string' ? p.llmModel : undefined,
+        visionBaseUrl: typeof p.visionBaseUrl === 'string' ? p.visionBaseUrl : undefined,
+        visionApiKey: typeof p.visionApiKey === 'string' ? p.visionApiKey : undefined,
+        visionModel: typeof p.visionModel === 'string' ? p.visionModel : undefined,
+      };
+    });
+  const _ap = parseInt(localStorage.getItem('gpt_activeProfile') || '0', 10);
+  state.activeProfile = isNaN(_ap) || _ap < 0 ? 0 : _ap;
   // Migration from old single-config
   if (state.profiles.length === 0) {
     const oldUrl = localStorage.getItem('gpt_baseUrl');
