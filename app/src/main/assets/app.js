@@ -304,7 +304,10 @@ function _newRequestId() {
 }
 // 出图比出文本慢得多: 图像/视频给足时间, 避免"明明出图了却提示超时"
 function _requestTimeoutMs(url) {
-  if (/\/images\/|\/responses|\/videos|\/video/.test(url)) return 300000;
+  // 视频端点完全可以被用户配成任意路径(如 https://relay.ai/v1/generate),
+  // 只按 URL 关键字判断会漏掉这类端点 → 落 120s, 而视频要轮询数分钟 → 中途超时
+  if (typeof state !== 'undefined' && state.taskType === 'video') return 300000;
+  if (/\/images\/|\/responses|\/videos|\/video|\/chat\/completions/.test(url)) return 300000;
   return 120000;
 }
 function cancelAllRequests(reason) {
