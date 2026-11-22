@@ -2316,18 +2316,39 @@ function handleFileSelect(e) {
   e.target.value = '';
 }
 
+// 参考图上限(数量 + 单张字节): 只限数量的时代, 6 张 × 几十 MB 就能 OOM
+const REF_MAX_COUNT = 6;
+const REF_MAX_BYTES = Math.round(10 * 1024 * 1024 * 1.37);   // base64 字符数上限
+
+/** 过滤掉超限的参考图, 返回可用数组(用于历史复用/画布保存等绕过 addRefImage 的路径) */
+function sanitizeRefs(refs, sourceLabel) {
+  const arr = Array.isArray(refs) ? refs : [];
+  const out = [];
+  let tooBig = 0, overflow = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const r = arr[i];
+    if (!r || !r.b64) continue;
+    if (r.b64.length > REF_MAX_BYTES) { tooBig++; continue; }
+    if (out.length >= REF_MAX_COUNT) { overflow++; continue; }
+    out.push(r);
+  }
+  if (tooBig) showToast((sourceLabel || '参考图') + '中有 ' + tooBig + ' 张超过 10MB, 已跳过', 'warn');
+  if (overflow) showToast('最多 ' + REF_MAX_COUNT + ' 张参考图, ' + overflow + ' 张已忽略', 'warn');
+  return out;
+}
+
 // 添加一张参考图 (b64 不带前缀)
 async function addRefImage(b64, name, mime) {
   if (!b64) return;
-  const MAX_REF = 6;   // 图生视频只用第 1/2 张, 图生图模型通常也吃不下更多; 给了上限避免误传几十张
+  const MAX_REF = REF_MAX_COUNT;   // 图生视频只用第 1/2 张, 图生图模型通常也吃不下更多; 给了上限避免误传几十张
   if (state.references.length >= MAX_REF) {
     showToast('最多支持 ' + MAX_REF + ' 张参考图，已忽略「' + (name || '新图片') + '」', 'warn');
     return;
   }
   // 只限数量不够: 参考图以原始 base64 常驻内存(6 张 × 数十 MB 可直接 OOM),
   // 且每张还要再乘一次发送时的 data URL 拼接开销
-  const MAX_REF_BYTES = 10 * 1024 * 1024;   // base64 字符数约等于字节数 × 1.37, 这里按字符数粗限
-  if (b64.length > MAX_REF_BYTES * 1.37) {
+  const MAX_REF_BYTES = REF_MAX_BYTES;
+  if (b64.length > MAX_REF_BYTES) {
     showToast('图片过大（超过 10MB），请压缩后再作为参考图', 'error');
     return;
   }
@@ -3986,7 +4007,10 @@ function applyEditedImageToGenerate(rawB64, maskB64, prompt) {
   state.maskB64 = maskB64 ? (maskB64.split(',')[1] || maskB64) : null;
   // 覆盖参考图: 先清空再直接写入(不走 addRefImage 的数量上限判断,
   // 否则上限已满时它 return, 而 references 已被清空 → 用户编辑完反而丢了参考图)
-  state.references = [{ b64: raw, name: 'edited.png', mime: 'image/png' }];
+  // 画布导出同样要过大小/数量守卫(4096² 的 PNG 可以有几十 MB)
+  const _san = sanitizeRefs([{ b64: raw, name: 'edited.png', mime: 'image/png' }], '画板导出');
+  if (!_san.length) { showToast('画板导出图片过大, 未设为参考图', 'error'); return; }
+  state.references = _san;
   state.refImageB64 = raw;
   state.refImageName = 'edited.png';
   renderRefList();
@@ -4624,7 +4648,7 @@ async function reuseHistoryItem(ts) {
                      : { b64: dataUrl.split(',')[1] || dataUrl, name: 'ref.png', mime: 'image/png' });
     }
   }
-  state.references = newRefs;
+  state.references = sanitizeRefs(newRefs, '历史记录中的参考图');
   state.refImageB64 = state.references.length ? state.references[0].b64 : null;
   state.refImageName = state.references.length ? state.references[0].name : null;
   state.maskB64 = null;   // 蒙版不随历史复用
