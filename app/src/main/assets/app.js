@@ -1320,9 +1320,19 @@ function loadSettings() {
   state.style = pickEnum(localStorage.getItem('gpt_style') || '', ENUM_STYLE, '');
 
   // 裸 JSON.parse 遇到损坏数据会抛错并中断整个 DOMContentLoaded → 白屏, 统一兜底
-  state.customSizes = safeParseJSON('gpt_customSizes', []);
-  state.presets = safeParseJSON('gpt_presets', []);
-  state.promptHistory = safeParseJSON('gpt_promptHistory', []);
+  // 条目级校验: 数组类型对不代表条目合法, null/缺字段会在 renderCustomSizes /
+  // renderPresets 里直接抛错(白屏)
+  state.customSizes = safeParseJSON('gpt_customSizes', []).filter(function (s) {
+    return s && typeof s === 'object' && isFinite(s.w) && isFinite(s.h) && s.w > 0 && s.h > 0;
+  }).map(function (s) {
+    return { w: Number(s.w), h: Number(s.h), ratio: typeof s.ratio === 'string' && s.ratio ? s.ratio : (s.w + 'x' + s.h) };
+  });
+  state.presets = safeParseJSON('gpt_presets', []).filter(function (p) {
+    return p && typeof p === 'object' && typeof p.name === 'string';
+  });
+  state.promptHistory = safeParseJSON('gpt_promptHistory', []).filter(function (p) {
+    return typeof p === 'string' && p;
+  });
   state.aiPresetPrompt = localStorage.getItem('gpt_aiPresetPrompt') || '';
   state.aiOptimizePrompt = localStorage.getItem('gpt_aiOptimizePrompt') || '';
   state.reversePresetPrompt = localStorage.getItem('gpt_reversePresetPrompt') || '';
@@ -4320,7 +4330,14 @@ function safeParseJSON(key, fallback) {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
     const v = JSON.parse(raw);
-    return v === null || v === undefined ? fallback : v;
+    if (v === null || v === undefined) return fallback;
+    // 类型必须与 fallback 一致: 存成对象 {} 时. length/forEach 会抛错 → 白屏,
+    // 而调用方全都按数组用(forEach/push/filter)
+    if (Array.isArray(fallback) && !Array.isArray(v)) {
+      jsLog('W', 'Storage', key + ' 不是数组, 已重置');
+      return fallback;
+    }
+    return v;
   } catch (e) {
     jsLog('W', 'Storage', '数据损坏已重置: ' + key);
     return fallback;
