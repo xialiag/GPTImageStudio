@@ -1233,6 +1233,14 @@ function resetSessionImages() {
   if (typeof renderRefList === 'function') renderRefList();
 }
 
+/** profile 变更后需要刷新的全部"按配置隔离"的 UI 与数据(三个模型列表 + 配置展示) */
+function refreshProfileScopedUI() {
+  renderLlmConfig();
+  loadImageModels();
+  loadLlmModels();
+  loadVisionModels();
+}
+
 function switchProfile(idx) {
   // 防御: 传进来的索引可能已被删除/越界, 否则下面 state.profiles[idx].name 会抛 TypeError 中断切换
   if (!state.profiles[idx]) return;
@@ -1243,7 +1251,9 @@ function switchProfile(idx) {
   renderProfileList();
   updateApiStatus();
   showToast('已切换: ' + state.profiles[idx].name);
-  loadImageModels();
+  // 三个模型列表都随 profile 走: 只刷图像模型会让 LLM/视觉下拉保留上一个配置的模型,
+  // 用户选中后请求打到不匹配的 key 上(反推/焚决生成直接失败)
+  refreshProfileScopedUI();
 }
 
 function addProfile() {
@@ -1255,6 +1265,7 @@ function addProfile() {
     loadSettings();
     resetSessionImages();
     renderProfileList();
+    refreshProfileScopedUI();   // 新配置的模型列表必须重新探测(否则沿用上一个配置的)
     showToast('配置已添加');
   });
 }
@@ -1276,7 +1287,7 @@ function deleteProfile(idx) {
     // 删掉的是当前激活时, 语义等同切换配置: 上一个配置的会话图/模型列表不能继续用
     if (idx === activeBefore) {
       resetSessionImages();
-      loadImageModels();
+      refreshProfileScopedUI();
     }
   });
 }
