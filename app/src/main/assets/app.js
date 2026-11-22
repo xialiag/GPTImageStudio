@@ -2324,6 +2324,13 @@ async function addRefImage(b64, name, mime) {
     showToast('最多支持 ' + MAX_REF + ' 张参考图，已忽略「' + (name || '新图片') + '」', 'warn');
     return;
   }
+  // 只限数量不够: 参考图以原始 base64 常驻内存(6 张 × 数十 MB 可直接 OOM),
+  // 且每张还要再乘一次发送时的 data URL 拼接开销
+  const MAX_REF_BYTES = 10 * 1024 * 1024;   // base64 字符数约等于字节数 × 1.37, 这里按字符数粗限
+  if (b64.length > MAX_REF_BYTES * 1.37) {
+    showToast('图片过大（超过 10MB），请压缩后再作为参考图', 'error');
+    return;
+  }
   state.references.push({ b64, name: name || ('ref_' + state.references.length + '.png'), mime: mime || 'image/png' });
   state.refImageB64 = state.references[0].b64;
   state.refImageName = state.references[0].name;
