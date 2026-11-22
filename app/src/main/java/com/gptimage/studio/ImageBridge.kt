@@ -555,21 +555,43 @@ class ImageBridge(
     /** 规范化保存目录: 有权限用公共路径, 否则回退应用私有目录 */
     private fun normalizeSaveDir(path: String?): File {
         val clean = path?.trim()?.trimStart('/') ?: return defaultSaveDirFile()
-        // 公共存储路径
-        if (clean.startsWith("Download/") || clean.startsWith("Pictures/") || clean.startsWith("DCIM/")
-            || clean.startsWith("Music/") || clean.startsWith("Movies/") || clean.startsWith("Documents/")) {
+        // 路径穿越防护: 只做 trimStart('/') 是不够的 —— "Pictures/../../../data/data/x"
+        // 能通过下面的前缀白名单, 之后 File(root, clean) 会跳出目标根目录写到任意位置。
+        // 逐段过滤: 丢弃空段与 "." 段, 出现 ".." 直接拒绝(回退默认目录)。
+        if (clean.split('/').any { it == ".." }) {
+            Log.w(TAG, "拒绝含 .. 的保存路径: $clean")
+            return defaultSaveDirFile()
+        }
+        val norm = clean.split('/').filter { it.isNotEmpty() && it != "." }.joinToString("/")
+        if (norm.isEmpty()) return defaultSaveDirFile()
+
+        val isPublic = norm.startsWith("Download/") || norm.startsWith("Pictures/") || norm.startsWith("DCIM/")
+            || norm.startsWith("Music/") || norm.startsWith("Movies/") || norm.startsWith("Documents/")
+        val root = if (isPublic) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-                Log.w(TAG, "公共存储未授权, 回退应用私有目录: $clean")
+                Log.w(TAG, "公共存储未授权, 回退应用私有目录: $norm")
                 return defaultSaveDirFile()
             }
-            val f = File(Environment.getExternalStorageDirectory(), clean)
-            f.mkdirs()
-            return f
+            Environment.getExternalStorageDirectory()
+        } else {
+            activity.getExternalFilesDir(null) ?: return defaultSaveDirFile()
         }
-        // 应用私有目录下(免权限)
-        val f = File(activity.getExternalFilesDir(null), clean)
-        f.mkdirs()
-        return f
+        val f = File(root, norm)
+        // 二次校验: 规范化后必须仍在 root 之内(防符号链接/异常段绕过)
+        return try {
+            val rootCanon = root.canonicalFile
+            val fCanon = f.canonicalFile
+            if (!fCanon.path.startsWith(rootCanon.path + File.separator) && fCanon.path != rootCanon.path) {
+                Log.w(TAG, "保存路径越界, 回退默认目录: $norm")
+                defaultSaveDirFile()
+            } else {
+                fCanon.mkdirs()
+                fCanon
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "保存路径解析失败, 回退默认目录: ${e.message}")
+            defaultSaveDirFile()
+        }
     }
 
     private fun defaultSaveDirFile(): File {
