@@ -1178,6 +1178,10 @@ function resetSessionImages() {
   state.lastGeneratePrompt = '';
   state.lastEditRefSavedPath = null;
   state.previewItem = null;
+  // 反推的"迭代记忆"(上一张图的 prompt + 指纹)跨会话留着没有意义:
+  // 换配置/换工作区后拿旧 prompt 当基线会污染新一轮反推
+  state.lastReversePrompt = '';
+  state.lastReverseRef = '';
   if (typeof renderRefList === 'function') renderRefList();
 }
 
@@ -4037,8 +4041,6 @@ function openEditor(btnOrSrc, prompt) {
 function applyEditedImageToGenerate(rawB64, maskB64, prompt) {
   const raw = (rawB64 || '').split(',')[1] || rawB64;
   if (!raw) { showToast('画板导出失败，未改动参考图', 'error'); return; }
-  // 蒙版(若有)存起来, 生成时传给模型做局部编辑
-  state.maskB64 = maskB64 ? (maskB64.split(',')[1] || maskB64) : null;
   // 覆盖参考图: 先清空再直接写入(不走 addRefImage 的数量上限判断,
   // 否则上限已满时它 return, 而 references 已被清空 → 用户编辑完反而丢了参考图)
   // 画布导出同样要过大小/数量守卫(4096² 的 PNG 可以有几十 MB)
@@ -4047,6 +4049,9 @@ function applyEditedImageToGenerate(rawB64, maskB64, prompt) {
   state.references = _san;
   state.refImageB64 = raw;
   state.refImageName = 'edited.png';
+  // 蒙版必须在参考图确认可用之后再写: 提前写的话, 上面守卫拒绝时蒙版已污染,
+  // 下一次生成会用"旧参考图 + 新蒙版"这种必然不匹配的组合
+  state.maskB64 = maskB64 ? (maskB64.split(',')[1] || maskB64) : null;
   renderRefList();
   // 落盘 + 记入参考图历史(异步, 失败不影响本次编辑结果)
   saveRefToHistoryAndDisk(raw, 'edited.png', 'image/png');
