@@ -675,8 +675,16 @@ async function fetchModels(baseUrl, apiKey) {
       state.videoModels = vid;
       return metas;
     }
-    return [];
-  } catch { return []; }
+    // 非 200: 把状态码带出去, 调用方据此提示(原来静默返回 [], 用户只看到空列表)
+    const err = new Error('模型列表获取失败 HTTP ' + resp.status);
+    err.httpStatus = resp.status;
+    throw err;
+  } catch (e) {
+    if (e && e.httpStatus) throw e;
+    const err = new Error('模型列表请求失败: ' + (e && e.message ? e.message : '网络错误'));
+    err.network = true;
+    throw err;
+  }
 }
 
 // ===== 模型家族 / 能力 =====
@@ -1009,7 +1017,13 @@ async function loadImageModels() {
     return;
   }
   state._modelsKey = key;
-  await fetchModels(state.baseUrl, state.apiKey);
+  try {
+    await fetchModels(state.baseUrl, state.apiKey);
+  } catch (e) {
+    // 失败必须清掉缓存键: 否则 key 已记录, 下次进入直接走缓存分支, 永远停在一个空/旧的列表上
+    state._modelsKey = '';
+    showToast(e.message || '模型列表获取失败', 'error');
+  }
   renderImageModelMenu();
   syncCustomSelect('csModel', 'model', state.model);
 }
@@ -1073,12 +1087,23 @@ function closeLlmModelMenu() {
 
 // 加载 LLM 模型 (LLM API)
 async function loadLlmModels() {
-  state.llmModels = await fetchModels(state.llmBaseUrl, state.llmApiKey);
+  try {
+    state.llmModels = await fetchModels(state.llmBaseUrl, state.llmApiKey);
+  } catch (e) {
+    // 不弹 toast: LLM 模型是辅助功能, 配置没填好时静默失败即可(仅日志)
+    state.llmModels = [];
+    try { jsLog('W', 'Llm', 'LLM 模型加载失败: ' + (e && e.message)); } catch (_) {}
+  }
 }
 
 // ===== 视觉模型下拉 (自动探测) =====
 async function loadVisionModels() {
-  state.visionModels = await fetchModels(state.visionBaseUrl, state.visionApiKey);
+  try {
+    state.visionModels = await fetchModels(state.visionBaseUrl, state.visionApiKey);
+  } catch (e) {
+    state.visionModels = [];
+    try { jsLog('W', 'Vision', '视觉模型加载失败: ' + (e && e.message)); } catch (_) {}
+  }
 }
 
 function renderVisionModelMenu(loading) {
