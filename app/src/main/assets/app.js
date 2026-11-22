@@ -1743,6 +1743,9 @@ function addCustomSize() {
     if (parts.length !== 2) { showToast('格式应为 宽x高', 'error'); return; }
     const width = parseInt(parts[0]), height = parseInt(parts[1]);
     if (isNaN(width) || isNaN(height) || width < 128 || height < 128) { showToast('尺寸无效 (需≥128)', 'error'); return; }
+    // 上限与 setSizeFromInput 保持一致: 只判下限时用户能存 10000x10000,
+    // 上游会 400, WebView 侧还可能因超大画布 OOM
+    if (width > 4096 || height > 4096) { showToast('尺寸不能大于 4096', 'error'); return; }
     const ratio = simplifyRatio(width, height);
     // 已存在则不重复添加
     const exists = state.customSizes.some(s => s.w === width && s.h === height);
