@@ -259,6 +259,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // 挂起的文件选择必须先取消: Activity 重建后新实例的 filePickerCallback 是 null,
+        // 系统仍会投递选择结果, 但没人接 -> 用户选了图片却什么都没发生(也看不到任何错误)
+        try { filePickerCallback?.onReceiveValue(null) } catch (e: Exception) { }
+        filePickerCallback = null
         // 先释放桥(取消所有 OkHttp/关闭 IO 线程池), 再销毁 WebView.
         // 反序会让仍在跑的读图任务 postResult 到已 destroy 的 WebView.
         bridge.release()
