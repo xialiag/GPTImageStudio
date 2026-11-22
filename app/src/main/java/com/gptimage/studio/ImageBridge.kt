@@ -713,7 +713,10 @@ class ImageBridge(
     @JavascriptInterface
     fun setSaveDir(path: String) {
         val clean = path.trim().trimStart('/')
-        prefs.edit().putString("save_dir", if (clean.isBlank()) defaultSaveDir else clean).apply()
+        // 与 normalizeSaveDir 保持同一套规则: 含 .. 的路径直接丢弃(否则会在设置页显示一个
+        // 永远无法使用的路径, 用户以为是保存失败)
+        val ok = clean.isNotBlank() && clean.split('/').none { it == ".." }
+        prefs.edit().putString("save_dir", if (ok) clean else defaultSaveDir).apply()
     }
 
     /** 导出文本文件(历史/焚决 JSON)。WebView 里 <a download> + blob 在 file:// 下不会真正下载,

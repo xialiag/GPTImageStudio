@@ -4180,6 +4180,10 @@ async function saveToHistory(item) {
         showToast('历史保存失败：存储空间不足', 'error');
       }
     }
+  }).catch(function (e) {
+    // 必须兜底: 链条上任何一步抛异常都会让 _historyWriteQueue 变成 rejected 状态,
+    // 之后所有 .then 都不再执行 —— 表现是"生成成功但历史再也不记录", 极难排查
+    try { jsLog('E', 'History', '历史写入失败: ' + (e && e.message)); } catch (_) {}
   });
   return _historyWriteQueue;
 }
