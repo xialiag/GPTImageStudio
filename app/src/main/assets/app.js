@@ -3199,7 +3199,11 @@ async function generate() {
   resultArea.classList.add('hidden');
   // 新一轮生成: 清空上一轮的结果(原来只 hidden 不清空, 每次生成都往旧结果后面追加,
   // 多次生成后结果区堆几百张图, DOM/内存持续增长)
+  // 但要先留一份 DOM 快照: 如果这次生成一张都没成功(401/断网/取消),
+  // 用户上一轮辛苦生成的结果不该跟着一起消失。
   const _rg = document.getElementById('resultGrid');
+  const _prevGridHtml = _rg ? _rg.innerHTML : '';
+  const _prevResultImages = _resultImages.slice();
   if (_rg) _rg.innerHTML = '';
   // 上一轮若是图生图, 结果区还挂着 .result-toolbar(完善提示词/原图对比), 这次文生图会残留
   resultArea.querySelectorAll('.result-toolbar').forEach(function (t) { t.remove(); });
@@ -3253,6 +3257,14 @@ async function generate() {
       showToast('生成失败: ' + e.message, 'error');
       console.error('Generate error:', e);
       updateTaskStatus('生成失败: ' + e.message, 'error');
+      // 本次一张都没成功 → 恢复上一轮的结果区(否则用户看到"生成失败", 之前的结果也不见了)
+      if (_resultImages.length === 0 && _prevGridHtml) {
+        const rg = document.getElementById('resultGrid');
+        if (rg) rg.innerHTML = _prevGridHtml;
+        _resultImages = _prevResultImages;
+        resultArea.classList.remove('hidden');
+        bindAllResultItems();
+      }
     }
   } finally {
     clearInterval(heartbeat);
@@ -4152,6 +4164,14 @@ function bindResultItemClick(div, idx) {
     const src = img.b64 ? ('data:' + _im + ';base64,' + img.b64) : img.url;
     openPreview(itemForPreview(idx), src);
   };
+}
+
+/** 恢复结果区 DOM 后, 按顺序给每个 .result-item 重新绑定点击 */
+function bindAllResultItems() {
+  const grid = document.getElementById('resultGrid');
+  if (!grid) return;
+  const items = grid.querySelectorAll('.result-item');
+  items.forEach(function (div, idx) { bindResultItemClick(div, idx); });
 }
 
 /** 把 _resultImages[idx] 包成 openPreview 期望的历史项形状 */
