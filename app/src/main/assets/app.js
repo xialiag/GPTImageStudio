@@ -4516,12 +4516,24 @@ async function copyImageToClipboard(btn) {
 let _historyWriteQueue = Promise.resolve();
 /** 安全写入 localStorage: 配额满/隐私模式下 setItem 会抛 QuotaExceededError,
  *  未捕获时会中断调用方后续逻辑(例如设置参数、切主题)。返回是否写入成功。 */
+// 配额失败只提示一次(30s 内), 否则连续写入会把 toast 刷屏
+let _lastStorageWarnAt = 0;
+
 function safeSetItem(key, value) {
   try {
     localStorage.setItem(key, value);
     return true;
   } catch (e) {
     jsLog('E', 'Storage', '写入失败 ' + key + ': ' + e.message);
+    // 86 处调用里绝大多数不检查返回值; 不在这里统一提示的话, 配额满时所有保存
+    // 都会静默失效, 用户看到"已保存"却什么都没留下
+    const now = Date.now();
+    if (now - _lastStorageWarnAt > 30000) {
+      _lastStorageWarnAt = now;
+      try {
+        showToast('存储空间不足，部分设置可能未能保存。请清理历史记录或焚决库', 'error');
+      } catch (_) {}
+    }
     return false;
   }
 }
@@ -5283,11 +5295,19 @@ function dialogOk() {
     const name = document.getElementById('efName').value.trim();
     const prompt = document.getElementById('efPrompt').value.trim();
     if (!prompt) { showToast('内容不能为空', 'error'); return; }
-    _dialogCb = null;
-    closeDialog();
+    // 先把改动落到副本上写盘, 成功才关闭对话框并提交:
+    // 原实现先 closeDialog() 再写, 配额满时编辑内容随对话框一起消失, 而且照样弹"已更新"
+    const oldName = cb.p.name, oldPrompt = cb.p.prompt;
     if (name) cb.p.name = name;
     cb.p.prompt = prompt;
-    safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts));
+    if (!safeSetItem('gpt_customPrompts', JSON.stringify(state.customPrompts))) {
+      cb.p.name = oldName;
+      cb.p.prompt = oldPrompt;   // 回滚内存, 保持与存储一致
+      showToast('保存失败：存储空间不足，编辑内容未提交', 'error');
+      return;                    // 不关闭对话框, 用户可以直接重试/精简内容
+    }
+    _dialogCb = null;
+    closeDialog();
     renderPrompts();
     showToast('焚决已更新');
     return;
