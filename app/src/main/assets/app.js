@@ -3799,10 +3799,10 @@ function resultAction(el, action) {
   switch (action) {
     case 'copy': copyImageSrc(src); break;
     case 'edit': openEditor(src, img.prompt || state.lastGeneratePrompt || ''); break;
-    case 'saveGallery': saveResultImage({ dataset: { src: src, target: 'gallery', kind: img.kind || 'image', ref: img.refSavedPath || state.lastEditRefSavedPath || '' } }); break;
+    case 'saveGallery': saveResultImage({ dataset: { src: src, target: 'gallery', kind: img.kind || 'image', ref: img.refSavedPath || (img.isEdit ? state.lastEditRefSavedPath : '') || '' } }); break;
     case 'saveDir': saveResultImage({ dataset: { src: src, target: 'dir', kind: img.kind || 'image' } }); break;
     case 'refine': refinePromptWithImage(src); break;
-    case 'compare': openRefCompare({ dataset: { src: src, ref: img.refSavedPath || state.lastEditRefSavedPath || '' } }); break;
+    case 'compare': openRefCompare({ dataset: { src: src, ref: img.refSavedPath || (img.isEdit ? state.lastEditRefSavedPath : '') || '' } }); break;
     case 'refineSelect': toggleRefineSelect(el, src); break;
   }
 }
@@ -3828,7 +3828,10 @@ function itemForPreview(idx) {
     timestamp: Date.now(), prompt: img.prompt || state.lastGeneratePrompt || '',
     kind: img.kind || 'image', isEdit: !!img.isEdit,
     url: img.url, savedPath: img.savedPath, b64: img.b64, format: img.format,
-    revisedPrompt: img.revised_prompt, refSavedPath: img.refSavedPath || state.lastEditRefSavedPath,
+    revisedPrompt: img.revised_prompt,
+    // 只有图生图结果才可能有参考原图: 文生图套上 lastEditRefSavedPath 会把上一轮图生图的
+    // 参考图当成"本次原图", 预览里的对比滑块直接错配
+    refSavedPath: img.refSavedPath || (img.isEdit ? state.lastEditRefSavedPath : null),
   };
 }
 
