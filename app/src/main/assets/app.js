@@ -4624,6 +4624,9 @@ async function reuseHistoryItem(ts) {
   syncParamControls();
   syncCustomSelect('csModel', 'model', state.model);
   applyModelCapabilities();
+  // 参数已写进 state, 但必须落盘: 否则复用完重启 App, 尺寸/格式/模型全部回到旧值,
+  // 用户会以为"复用没生效"
+  try { saveSettings(); } catch (e) { jsLog('W', 'History', '复用参数落盘失败: ' + (e && e.message)); }
   switchTab('generate');
   showToast('已复用该记录到生成页');
 }
