@@ -1659,7 +1659,13 @@ function updateUrlPreview() {
   el.innerHTML = '<span class="up-label">实际请求</span>'
     + '<code>' + escapeHtml(modelsUrl) + '</code>'
     + '<span class="up-sep">·</span>'
-    + '<code>' + escapeHtml(genUrl) + '</code>';
+    + '<code>' + escapeHtml(genUrl) + '</code>'
+    // 明文 http 会把 API Key 原样发出去(usesCleartextTraffic=true 允许这类地址,
+    // 是为了支持自建/局域网中转), 但用户必须知道风险, 否则等于静默降级
+    + (/^http:\/\//i.test(base)
+        ? '<div class="up-warn" style="margin-top:6px;color:var(--error);font-size:12px;">'
+          + '⚠ 当前使用 http 明文传输，API Key 可能被同一网络内的他人截获；建议改用 https</div>'
+        : '');
 }
 
 // ===== API 状态 =====
