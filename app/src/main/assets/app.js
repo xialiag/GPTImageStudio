@@ -5079,10 +5079,18 @@ function initCharCount() {
 function initHistorySearch() {
   const searchEl = document.getElementById('historySearch');
   if (!searchEl) return;
+  // 必须防抖: loadHistory 会清空并重建整个网格, 每张图还要重新读文件/解码缩略图。
+  // 原来每次 input(每敲一个字)都全量重建, 快速输入时明显卡顿。
+  let timer = null;
   searchEl.addEventListener('input', (e) => {
     state.historyFilter = e.target.value;
-    loadHistory();
+    clearTimeout(timer);
+    timer = setTimeout(loadHistory, 180);
   });
+  // 失焦/回车立即生效, 不让用户觉得"输入了没反应"
+  const flush = function () { clearTimeout(timer); loadHistory(); };
+  searchEl.addEventListener('change', flush);
+  searchEl.addEventListener('blur', flush);
 }
 
 // ===== 剪贴板粘贴参考图 (Ctrl+V) =====
