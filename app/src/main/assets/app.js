@@ -1339,9 +1339,10 @@ function loadSettings() {
   state.reversePresetMode = localStorage.getItem('gpt_reversePresetMode') || 'detail';
   state.posePresetPrompt = localStorage.getItem('gpt_posePresetPrompt') || '';
   syncReversePresetBtns();
-  try { state.favPrompts = JSON.parse(localStorage.getItem('gpt_favPrompts') || '[]'); } catch { state.favPrompts = []; }
-  try { state.favHistory = JSON.parse(localStorage.getItem('gpt_favHistory') || '[]'); } catch { state.favHistory = []; }
-  try { state.favPromptHistory = JSON.parse(localStorage.getItem('gpt_favPromptHistory') || '[]'); } catch { state.favPromptHistory = []; }
+  // 收藏类数组同理: 必须是数组, 且元素类型要对(否则 includes/indexOf 之类的比较会莫名失效)
+  state.favPrompts = parseArray('gpt_favPrompts').filter(function (x) { return typeof x === 'string'; });
+  state.favHistory = parseArray('gpt_favHistory').filter(function (x) { return typeof x === 'number' || typeof x === 'string'; });
+  state.favPromptHistory = parseArray('gpt_favPromptHistory').filter(function (x) { return typeof x === 'string'; });
 
   var baseUrlEl = document.getElementById('baseUrlInput');
   var apiKeyEl = document.getElementById('apiKeyInput');
@@ -2463,8 +2464,7 @@ async function saveRefToHistoryAndDisk(b64, name, mime) {
   if (!saved) return;
   const hash = simpleHash(b64);
   _refHistoryWriteQueue = _refHistoryWriteQueue.then(function () {
-    let rh = [];
-    try { rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]'); } catch (e) {}
+    const rh = parseArray('gpt_refHistory').filter(function (x) { return x && typeof x === 'object' && typeof x.savedPath === 'string'; });
     // 同张参考图(按内容指纹)去重: 重复则删除旧文件并移到最前, 不重复落盘
     const dup = rh.findIndex(function (x) { return x.hash === hash; });
     if (dup >= 0) {
@@ -2898,7 +2898,7 @@ async function __impl_refinePromptWithImage(btn) {
   // 兜底: 用最近上传的参考图(参考图历史)
   if (!refUrl) {
     try {
-      const rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]');
+      const rh = parseArray('gpt_refHistory');
       if (rh.length && rh[0].savedPath && hasNativeBridge()) {
         refUrl = (await cachedReadFile(rh[0].savedPath)) || null;
       }
@@ -4343,6 +4343,14 @@ function safeParseJSON(key, fallback) {
     return fallback;
   }
 }
+/** 读 localStorage 数组并保证类型: 存成对象时 .forEach/.splice 会抛错 → 白屏 */
+function parseArray(key) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+
 function getHistory() {
   try {
     return JSON.parse(localStorage.getItem('gpt_history') || '[]');
@@ -4589,8 +4597,7 @@ function renderRefHistory() {
   const grid = document.getElementById('refHistoryGrid');
   const count = document.getElementById('refHistoryCount');
   if (!grid) return;
-  let rh = [];
-  try { rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]'); } catch (e) {}
+  const rh = parseArray('gpt_refHistory').filter(function (x) { return x && typeof x === 'object' && typeof x.savedPath === 'string'; });
   if (count) count.textContent = rh.length + ' 张';
   grid.innerHTML = '';
   // 限 20 张, 走统一懒加载(避免 20 张大图同时解码)
@@ -4625,8 +4632,7 @@ function renderRefHistory() {
 }
 
 function deleteRefHistoryItem(i) {
-  let rh = [];
-  try { rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]'); } catch (e) {}
+  const rh = parseArray('gpt_refHistory').filter(function (x) { return x && typeof x === 'object' && typeof x.savedPath === 'string'; });
   const item = rh[i];
   if (item && item.savedPath && hasNativeBridge() && NativeBridge.deleteSavedFile) {
     try { NativeBridge.deleteSavedFile(item.savedPath); } catch (e) {}
@@ -4640,8 +4646,7 @@ function deleteRefHistoryItem(i) {
 
 function clearRefHistory() {
   showConfirmDialog('清空参考图历史', '确定清空全部参考图历史？此操作不可撤销。', () => {
-    let rh = [];
-    try { rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]'); } catch (e) {}
+    const rh = parseArray('gpt_refHistory').filter(function (x) { return x && typeof x === 'object' && typeof x.savedPath === 'string'; });
     rh.forEach(function(item) {
       if (item.savedPath && hasNativeBridge() && NativeBridge.deleteSavedFile) {
         try { NativeBridge.deleteSavedFile(item.savedPath); } catch (e) {}
@@ -4862,7 +4867,7 @@ async function openRefCompare(btnOrSrc) {
   // 兜底: 用最近上传的参考图(参考图历史)
   if (!refUrl) {
     try {
-      const rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]');
+      const rh = parseArray('gpt_refHistory');
       if (rh.length && rh[0].savedPath && hasNativeBridge()) {
         refUrl = (await cachedReadFile(rh[0].savedPath)) || null;
       }
