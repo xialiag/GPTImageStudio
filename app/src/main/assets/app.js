@@ -3022,8 +3022,35 @@ function openRefComparePreview() {
 }
 
 // ===== 生成: 分阶段进度反馈 + 心跳守护(防"生成中无响应"体感) =====
+/** 生成/反推前把输入框里的即时值同步到 state(不写盘、不重绘) */
+function syncLiveInputsBeforeRequest() {
+  const pairs = [
+    ['baseUrlInput', function (v) { state.baseUrl = v.replace(/\/+$/, ''); }],
+    ['apiKeyInput', function (v) { state.apiKey = v.trim(); }],
+    ['seedInput', function (v) { state.seed = v.trim(); }],
+    ['negPromptInput', function (v) { state.negativePrompt = v; }],
+    ['compressionInput', function (v) { setOutputCompressionQuiet(v); }],
+    ['userIdentifierInput', function (v) { state.userIdentifier = v.trim(); }],
+  ];
+  pairs.forEach(function (pair) {
+    const el = document.getElementById(pair[0]);
+    if (el) { try { pair[1](el.value); } catch (e) {} }
+  });
+}
+
+/** 与 setOutputCompression 相同的收敛逻辑, 但不写盘/不重绘(供请求前同步用) */
+function setOutputCompressionQuiet(val) {
+  const raw = String(val || '').trim();
+  if (raw === '') { state.outputCompression = ''; return; }
+  const n = parseInt(raw, 10);
+  state.outputCompression = isNaN(n) ? '' : String(Math.max(0, Math.min(100, n)));
+}
+
 async function generate() {
   if (state.generating) return;
+  // 生成前从输入框刷新"会被立即用于请求"的字段: 这些原来只在 focusout 落盘,
+  // 用户填完直接点生成(焦点移到按钮)时 WebView 的 focusout 时机不稳 → 用旧值发请求
+  syncLiveInputsBeforeRequest();
   if (!state.apiKey) { showToast('请先配置 API Key', 'error'); return; }
 
   const prompt = document.getElementById('promptInput').value.trim();
