@@ -3459,6 +3459,16 @@ async function generateImageEdit(prompt, onImage) {
     // 仅提示, 不阻断——部分中转会把 image 参数当参考图接受
     jsLog('W', 'Model', '模型 ' + state.model + ' 元数据未声明支持图生图, 仍尝试提交');
   }
+  // 蒙版尺寸必须与首张参考图一致(画板裁剪与换图都可能导致不一致)。
+  // 不一致时上游要么 400, 要么按错位区域做局部编辑 —— 直接丢掉蒙版并明确提示更安全。
+  if (state.maskB64) {
+    const okMask = await maskMatchesRefs(state.maskB64, state.references.length ? state.references : [{ b64: state.refImageB64, mime: 'image/png' }]);
+    if (!okMask) {
+      state.maskB64 = null;
+      showToast('蒙版与参考图尺寸不一致，已忽略蒙版改为整图编辑', 'warn');
+      jsLog('W', 'Edit', '蒙版尺寸与参考图不一致, 已丢弃');
+    }
+  }
 
   if (state.apiMode === 'images') {
     return generateEditViaImagesAPI(prompt, onImage);
@@ -3592,6 +3602,30 @@ function safeSeed() {
 
 /** 按模型规整尺寸: dall-e-3 只接受 3 个固定枚举, 其它模型原样返回用户选择。
  *  不做这层会把 1024x1536 发给 dall-e-3 → 400 */
+/**
+ * 读取 data URL/base64 图片的宽高(不解码到画布, 用 Image 的 naturalWidth)。
+ * 编辑接口要求 mask 与 image 尺寸一致, 不一致时上游会 400 或局部编辑错位。
+ */
+function imageSizeOf(dataUrlOrB64, mime) {
+  return new Promise(function (resolve) {
+    const src = dataUrlOrB64.startsWith('data:') ? dataUrlOrB64
+      : ('data:' + (mime || 'image/png') + ';base64,' + dataUrlOrB64);
+    const im = new Image();
+    im.onload = function () { resolve({ w: im.naturalWidth, h: im.naturalHeight }); };
+    im.onerror = function () { resolve(null); };
+    im.src = src;
+  });
+}
+
+/** 蒙版必须在尺寸上与首张参考图一致; 不一致就丢弃蒙版并提示, 而不是让上游报错 */
+async function maskMatchesRefs(maskB64, refs) {
+  if (!maskB64 || !refs || !refs.length || !refs[0] || !refs[0].b64) return false;
+  const m = await imageSizeOf(maskB64, 'image/png');
+  const r = await imageSizeOf(refs[0].b64, refs[0].mime);
+  if (!m || !r) return false;
+  return m.w === r.w && m.h === r.h;
+}
+
 function effectiveSize(model, size) {
   const s = size || '1024x1024';
   if (/^dall-e-3$/i.test(model || '')) {
