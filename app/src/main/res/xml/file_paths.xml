@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-files-path name="images" path="Pictures/" />
-    <cache-path name="cache" path="/" />
+    <!-- 只暴露剪贴板临时图目录; 原来 path="/" 把整个 cache(含 WebView 缓存/图片临时文件)
+         也纳入可共享范围, 任何拿到 content:// URI 的 app 都能读 -->
+    <cache-path name="clipboard" path="clipboard/" />
 </paths>
