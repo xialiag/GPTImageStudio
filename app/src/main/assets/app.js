@@ -3761,9 +3761,12 @@ function parseResponsesImageResponseRaw(resp, prompt) {
   const data = parseRespJSON(resp);
   if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
   const images = [];
-  if (data.output) {
+  // 必须是数组: 中转返回 {"output":{...}} 或 {"output":"str"} 时 for...of 会直接 TypeError,
+  // 用户看到的是"生成失败: data.output is not iterable"这种无法理解的报错
+  if (Array.isArray(data.output)) {
     const respMime = respMimeOf(data, resp);
     for (const item of data.output) {
+      if (!item || typeof item !== 'object') continue;
       if (item.type !== 'image_generation_call' || !item.result) continue;
       // item.result 可能是字符串(单张 b64/url) 或 数组(n 张, 每项可能是字符串或 {b64_json,url})
       const vals = Array.isArray(item.result) ? item.result : [item.result];
@@ -3802,8 +3805,10 @@ function parseImagesResponseRaw(resp, prompt) {
   if (resp.status !== 200) throw new Error(errorMessageOf(data, resp));
   const images = [];
   const respMime = respMimeOf(data, resp);
-  if (data.data) {
+  // 同 parseResponsesImageResponseRaw: 非数组时 .forEach 抛 "is not a function"
+  if (Array.isArray(data.data)) {
     data.data.forEach(item => {
+      if (!item || typeof item !== 'object') return;
       // 一项可能是单张(b64_json/url) 或 多张数组(部分中转把 n 张折叠进一项)
       const b64s = Array.isArray(item.b64_json) ? item.b64_json : [item.b64_json];
       const urls = Array.isArray(item.url) ? item.url : [item.url];
