@@ -4381,7 +4381,10 @@ function _histPump() {
   while (_histImgIO.active < 3 && _histImgIO.queue.length) {
     const job = _histImgIO.queue.shift();
     _histImgIO.active++;
-    cachedReadFile(job.path).then(function(read) {
+    // 列表批量加载不走 cachedReadFile: 历史最多 120 张 × 3MB 会把 32MB 的原图缓存瞬间冲满,
+    // 把预览/对比真正需要的原图挤出去, 导致列表和预览都反复重读盘。
+    // 列表只需缩略图, 缩略图有独立的 _refThumbCache(200 条)接管复用。
+    bridgeInvoke('readSavedFileAsync', job.path).then(function(read) {
       if (!job.el.isConnected) return;
       // 回调抛错不能让槽位泄漏(否则并发数永久卡死, 之后所有图都不加载)
       try {
