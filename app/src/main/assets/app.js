@@ -4068,9 +4068,13 @@ function updateTaskStatus(text, type) {
     badge.textContent = '失败'; badge.className = 'task-status-badge error';
     // 失败时给重试入口: toast 几秒就消失, 长错误详情读不完也无从操作
     body.innerHTML = '<span class="task-err-text">' + escapeHtml(text || '生成失败') + '</span>' +
-      '<button class="btn-sm task-retry" type="button">重试</button>';
+      '<button class="btn-sm task-retry" type="button">重试</button>' +
+      '<button class="btn-sm task-dismiss" type="button" title="关闭提示">忽略</button>';
     const rb = body.querySelector('.task-retry');
     if (rb) rb.onclick = function () { if (typeof generate === 'function') generate(); };
+    // 失败提示是持久的(toast 会消失), 但用户应当能主动清掉, 否则卡片一直停在"失败"
+    const db = body.querySelector('.task-dismiss');
+    if (db) db.onclick = function () { updateTaskStatus('', 'idle'); };
     return;
   }
   if (type === 'done') {
