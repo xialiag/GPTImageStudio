@@ -2992,6 +2992,9 @@ async function generateBatch(prompt) {
 
   state.lastGeneratePrompt = prompt;
   state.generating = true;
+  // 与单张生成一致: 批处理 N 张可能要跑几分钟, 期间用户改格式/尺寸会让所有历史
+  // 都记成最后那个值(与实际出图参数不符)
+  state._genParams = snapshotGenParams();
   const btn = document.getElementById('generateBtn');
   const status = document.getElementById('genStatus');
   const statusText = document.getElementById('genStatusText');
@@ -3028,6 +3031,7 @@ async function generateBatch(prompt) {
   } finally {
     state.maskB64 = savedMask;
     state.generating = false;
+    state._genParams = null;   // 与单张生成一致: 结束即清, 避免后续保存误用批处理快照
     btn.disabled = false;
     restoreGenerateBtnLabel();
     status.classList.add('hidden');
