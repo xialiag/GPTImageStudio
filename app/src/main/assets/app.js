@@ -1396,11 +1396,18 @@ function loadSettings() {
   // 工作区
   try {
     var ws = JSON.parse(localStorage.getItem('gpt_workspaces') || 'null');
-    if (ws && ws.length) state.workspaces = ws;
+    // 必须过滤畸形条目: 下面 .some(w => w.id) 遇到 null/非对象会直接 TypeError,
+    // 异常逃出 DOMContentLoaded → 白屏
+    if (Array.isArray(ws)) {
+      var cleanWs = ws.filter(function (w) { return w && typeof w === 'object' && typeof w.id === 'string' && w.id; })
+        .map(function (w) { return { id: w.id, name: typeof w.name === 'string' && w.name ? w.name : '工作区', snapshot: (w.snapshot && typeof w.snapshot === 'object') ? w.snapshot : null }; });
+      if (cleanWs.length) state.workspaces = cleanWs;
+    }
   } catch { /* 忽略 */ }
   state.activeWorkspaceId = localStorage.getItem('gpt_activeWorkspace') || 'w0';
   if (!state.workspaces.some(function(w) { return w.id === state.activeWorkspaceId; })) {
-    state.activeWorkspaceId = state.workspaces[0].id;
+    // 双保险: 即使 workspaces 被意外清空也不让这里抛错
+    state.activeWorkspaceId = state.workspaces.length ? state.workspaces[0].id : (state.workspaces.push({id:'w0',name:'默认'}), 'w0');
   }
 
   renderCustomSizes();
