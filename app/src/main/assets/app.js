@@ -122,7 +122,6 @@ document.addEventListener('DOMContentLoaded', () => {
   loadSettings();
   loadHistory();
   updateApiStatus();
-  initPromptListener();
   initTheme();
   initCharCount();
   initHistorySearch();
@@ -432,15 +431,6 @@ async function apiRequestMultipart(url, method, headers, fields, files) {
     formData.append(f.name, blob, f.filename || f.name + '.png');
   });
   return fetch(url, { method, headers, body: formData }).then(async r => ({ status: r.status, body: await r.text() }));
-}
-
-// ===== 提示词监听 =====
-function initPromptListener() {
-  const el = document.getElementById('promptInput');
-  if (!el) return;
-  el.addEventListener('input', () => {
-    document.getElementById('charCount').textContent = el.value.length;
-  });
 }
 
 // ===== 主题 =====
@@ -953,7 +943,13 @@ function renderImageModelMenu() {
     }
   };
   renderList('');
-  input.addEventListener('input', () => renderList(input.value));
+  // 防抖: 中转站常有 300+ 模型, renderList 会整段重建分组 DOM, 每敲一个字符都重建很卡
+  let _mlTimer = null;
+  input.addEventListener('input', () => {
+    clearTimeout(_mlTimer);
+    const v = input.value;
+    _mlTimer = setTimeout(() => renderList(v), 120);
+  });
 
   applyModelCapabilities();
   // 打开为全屏抽屉: 页内 absolute 下拉在键盘弹出时会被整块顶出可视区(实测完全不可用),
