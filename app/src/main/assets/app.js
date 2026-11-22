@@ -254,8 +254,10 @@ function cachedReadFile(path) {
   const inflight = _fileImageInflight.get(path);
   if (inflight) return inflight;
   const p = bridgeInvoke('readSavedFileAsync', path).then(function(read) {
-    _fileImageCacheSet(path, read);
-    return read || '';
+    // 原生异常时可能返回 null/对象, 直接当字符串用会让 .length/slice 抛错
+    const s = typeof read === 'string' ? read : '';
+    if (s) _fileImageCacheSet(path, s);
+    return s;
   }).catch(function() { return ''; }).finally(function() {
     _fileImageInflight.delete(path);
   });
@@ -1445,6 +1447,9 @@ function loadSettings() {
     const raw = localStorage.getItem('gpt_history');
     if (raw && raw.length > 400 * 1024 && /"b64"/.test(raw)) {
       const hist = JSON.parse(raw);
+      // 必须是数组: 存成对象时 forEach 抛错 → 被 catch 吞掉 → 瘦身静默失败,
+      // 历史继续膨胀直到配额耗尽(之后所有保存都失败, 但用户看不到任何错误)
+      if (!Array.isArray(hist)) throw new Error('gpt_history 不是数组');
       let changed = false;
       hist.forEach(function (h) { if (h && h.savedPath && h.b64) { delete h.b64; changed = true; } });
       if (changed) {
@@ -4549,7 +4554,7 @@ function _histPump() {
     // 把预览/对比真正需要的原图挤出去, 导致列表和预览都反复重读盘。
     // 列表只需缩略图, 缩略图有独立的 _refThumbCache(200 条)接管复用。
     bridgeInvoke('readSavedFileAsync', job.path).then(function(read) {
-      if (!job.el.isConnected) return;
+      if (!job.el.isConnected || typeof read !== 'string' || !read) return;
       // 回调抛错不能让槽位泄漏(否则并发数永久卡死, 之后所有图都不加载)
       try {
         if (job.onLoaded) { job.onLoaded(read || ''); }
