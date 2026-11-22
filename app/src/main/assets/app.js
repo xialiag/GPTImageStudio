@@ -2937,7 +2937,7 @@ async function generate() {
     const isEdit = state.references.length > 0;
     const result = [];
     // 流式展示: 完成一张立即追加到结果区(不用等全部)
-    const onImage = (img) => { result.push(img); appendResultImage(img, isEdit); };
+    const onImage = (img) => { result.push(img); appendResultImage(img, isEdit, prompt); };
     if (state.taskType === 'video') {
       updateStatus('正在生成视频...');
       const v = await generateVideo(prompt);
@@ -2945,7 +2945,7 @@ async function generate() {
         const sv = await autoSaveVideo(v);
         const item = sv || v;
         result.push(item);
-        appendResultImage(item, false);
+        appendResultImage(item, false, prompt);
         await saveImagesHistory([item], prompt, false);
       }
     } else if (isEdit) {
@@ -3893,10 +3893,13 @@ function resultItemHTML(img, isEdit, idx) {
 }
 
 // 向结果区追加一张(流式: 完成一张显示一张)
-function appendResultImage(img, isEdit) {
+function appendResultImage(img, isEdit, prompt) {
   const grid = document.getElementById('resultGrid');
   const area = document.getElementById('resultArea');
   if (!grid) return;
+  // 把本次生成用的 prompt 钉在这张结果图上: 否则预览/编辑只能回落到全局
+  // state.lastGeneratePrompt, 跨轮次或用户改了输入框时就会张冠李戴
+  if (prompt && !img.prompt) img.prompt = prompt;
   const idx = _resultImages.length;
   _resultImages.push(img);
   const isSel = state.refineSelected.indexOf(idx) >= 0;
