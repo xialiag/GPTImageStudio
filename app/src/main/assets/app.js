@@ -5002,9 +5002,16 @@ function escapeHtml(str) {
     setTimeout(() => adjust(t), 320); // 等键盘动画
   });
   if (window.visualViewport) {
+    // 键盘弹出/收起时 resize 会连续触发几十次; 多次 smooth scrollBy 会互相打断导致跳错位置,
+    // 用 rAF 合并成一帧一次
+    let _rafId = 0;
     window.visualViewport.addEventListener('resize', () => {
-      const t = document.activeElement;
-      if (t && /^(INPUT|TEXTAREA)$/.test(t.tagName)) adjust(t);
+      if (_rafId) return;
+      _rafId = requestAnimationFrame(function () {
+        _rafId = 0;
+        const t = document.activeElement;
+        if (t && /^(INPUT|TEXTAREA)$/.test(t.tagName)) adjust(t);
+      });
     });
   }
 })();
@@ -5374,7 +5381,40 @@ function renderPrompts() {
   }
 
   list.innerHTML = '';
-  filtered.forEach(p => {
+  // 分批渲染: 焚决库上限 800 条, 每个条目约 10 个节点 → 一次性 8000 节点会明显卡顿。
+  // 先渲染首屏 120 条, 滚动到底再追加下一批(不改变任何条目内容与交互)。
+  const PAGE = 120;
+  let rendered = 0;
+  const renderSlice = function () {
+    const end = Math.min(rendered + PAGE, filtered.length);
+    for (let i = rendered; i < end; i++) {
+      renderOnePrompt(filtered[i], view, list);
+    }
+    rendered = end;
+    if (rendered < filtered.length) {
+      const more = document.createElement('div');
+      more.className = 'prompt-more';
+      more.style.cssText = 'padding:14px;text-align:center;color:var(--fg-dim);font-size:12px;';
+      more.textContent = '向下滚动加载更多（' + rendered + '/' + filtered.length + '）';
+      list.appendChild(more);
+      const io = new IntersectionObserver(function (entries) {
+        if (entries.some(function (e) { return e.isIntersecting; })) {
+          io.disconnect();
+          more.remove();
+          renderSlice();
+        }
+      });
+      io.observe(more);
+    }
+    renderManageBar();
+  };
+  renderSlice();
+  return;
+}
+
+// 渲染单个焚决卡片(被 renderPrompts 分批调用)
+function renderOnePrompt(p, view, list) {
+  {
     const div = document.createElement('div');
     const isFav = state.favPrompts.includes(p.id);
     const isSel = state.selectedIds.includes(p.id);
@@ -5416,8 +5456,7 @@ function renderPrompts() {
         </button>
       </div>`;
     list.appendChild(div);
-  });
-  renderManageBar();
+  }
 }
 
 // 渲染 预设库/我的库 切换栏
