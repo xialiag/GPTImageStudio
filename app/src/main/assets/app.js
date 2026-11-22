@@ -372,8 +372,17 @@ async function apiRequest(url, method, headers, body) {
         resolve: function (v) { done(resolve, v); },
         reject: function (e) { done(reject, e); },
       };
-      NativeBridge.httpRequest(requestId, url, method,
-        JSON.stringify(headers), JSON.stringify(body || {}));
+      try {
+        NativeBridge.httpRequest(requestId, url, method,
+          JSON.stringify(headers), JSON.stringify(body || {}));
+      } catch (e) {
+        // 原生桥可能在同步阶段就抛(例如 URL scheme 校验失败): 此时 Promise 会自动 reject,
+        // 但 pendingRequests/_activeRequests 里已留下的登记不会自动清 → 泄漏
+        delete window._nativeBridge.pendingRequests[requestId];
+        _activeRequests.delete(requestId);
+        reject(e);
+        return;
+      }
       timer = setTimeout(function() {
         if (window._nativeBridge.pendingRequests[requestId]) {
           delete window._nativeBridge.pendingRequests[requestId];
@@ -415,7 +424,14 @@ async function apiRequestMultipart(url, method, headers, fields, files) {
         resolve: function (v) { done(resolve, v); },
         reject: function (e) { done(reject, e); },
       };
-      NativeBridge.httpRequestMultipart(requestId, url, method, JSON.stringify(headers), payload);
+      try {
+        NativeBridge.httpRequestMultipart(requestId, url, method, JSON.stringify(headers), payload);
+      } catch (e) {
+        delete window._nativeBridge.pendingRequests[requestId];
+        _activeRequests.delete(requestId);
+        reject(e);
+        return;
+      }
       timer = setTimeout(function() {
         if (window._nativeBridge.pendingRequests[requestId]) {
           delete window._nativeBridge.pendingRequests[requestId];
