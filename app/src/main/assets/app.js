@@ -2108,7 +2108,10 @@ function renderPromptHistory() {
   const sec = document.getElementById('promptHistorySection');
   if (sec && localStorage.getItem('gpt_promptHistoryCollapsed') === '0') sec.classList.remove('collapsed');
   container.innerHTML = '';
-  state.promptHistory.slice(0, 10).forEach(p => {
+  // 容器本身是滚动区(.prompt-history-list 有 max-height:120px + overflow-y:auto),
+  // 原来只放前 10 条导致第 11~50 条永远看不到, 而计数徽标显示的是总数(自相矛盾)。
+  // 全量渲染既不会撑高首屏, 又能让用户滚动访问全部。
+  state.promptHistory.forEach(p => {
     const isFav = state.favPromptHistory.includes(p);
     const div = document.createElement('div');
     div.className = 'prompt-history-item' + (isFav ? ' faved' : '');
