@@ -5305,19 +5305,25 @@ function confirmDeleteHistory(ts) {
 }
 
 // 按 timestamp 删除历史项 (避免筛选后索引错位)
+// 待确认删除的记录: 先从列表里摘掉(UI 立刻响应), 6 秒后才真删文件, 期间可撤销。
+// 历史删除会连带删掉落盘文件, 属于不可逆损失 —— 误触一次图就没了。
+let _pendingDelete = null;
+
+/** 真正删文件(撤销窗口结束后) */
+function commitFileDelete(item) {
+  if (!item || !hasNativeBridge() || !NativeBridge.deleteSavedFile) return;
+  [item.savedPath, item.refSavedPath].forEach(function (pth) {
+    if (!pth) return;
+    try { NativeBridge.deleteSavedFile(pth); } catch (e) {}
+    invalidateFileCache(pth);
+  });
+}
+
 function deleteHistoryByTs(ts) {
   const history = getHistory();
   const idx = history.findIndex(h => h.timestamp === ts);
   if (idx < 0) return;
-  // 删除前先清理落盘文件(应用私有目录), 含图生图留存的参考原图, 否则永久成为孤儿文件
   const item = history[idx];
-  if (item && hasNativeBridge() && NativeBridge.deleteSavedFile) {
-    [item.savedPath, item.refSavedPath].forEach(function (pth) {
-      if (!pth) return;
-      try { NativeBridge.deleteSavedFile(pth); } catch (e) {}
-      invalidateFileCache(pth);
-    });
-  }
   history.splice(idx, 1);
   // 同步清掉收藏里的这条(否则收藏列表永远指向已删记录, 且长期占用存储)
   const fi = state.favHistory.indexOf(ts);
@@ -5325,6 +5331,38 @@ function deleteHistoryByTs(ts) {
   safeSetItem('gpt_history', JSON.stringify(history));
   animateRemoveHistory(ts);
   vibrate(30);
+  scheduleFileDelete(item, ts);
+}
+
+/** 推迟删文件并给一次撤销机会; 期间再删别的 → 上一笔立即提交, 不累积待删项 */
+function scheduleFileDelete(item, ts) {
+  if (_pendingDelete) {
+    clearTimeout(_pendingDelete.timer);
+    commitFileDelete(_pendingDelete.item);
+    _pendingDelete = null;
+  }
+  const timer = setTimeout(function () {
+    commitFileDelete(item);
+    _pendingDelete = null;
+  }, 6000);
+  _pendingDelete = { item: item, ts: ts, timer: timer };
+  showToast('已删除，点此撤销', 'warn', { label: '撤销', onClick: undoLastHistoryDelete });
+}
+
+function undoLastHistoryDelete() {
+  if (!_pendingDelete) return;
+  clearTimeout(_pendingDelete.timer);
+  const item = _pendingDelete.item;
+  const ts = _pendingDelete.ts;
+  _pendingDelete = null;
+  const history = getHistory();
+  // 极端情况: 期间又从别处恢复了同一条 → 不要插重复
+  if (history.some(function (h) { return h.timestamp === ts; })) return;
+  history.push(item);
+  history.sort(function (a, b) { return (b.timestamp || 0) - (a.timestamp || 0); });
+  safeSetItem('gpt_history', JSON.stringify(history));
+  loadHistory();
+  showToast('已撤销删除');
 }
 
 // 删除历史项动画（淡出 + FLIP 平滑重排）
@@ -5776,7 +5814,13 @@ function jsLog(level, tag, msg) {
   }
 }
 
-function showToast(msg, type = 'ok') {
+/**
+ * @param {string} msg 文案
+ * @param {string} [type] ok/warn/error
+ * @param {Function|{label:string,onClick:Function}} [action] 可选动作(如"撤销"),
+ *        给了就允许点击 toast 触发; 没给则保持 pointer-events:none 不拦截触摸
+ */
+function showToast(msg, type = 'ok', action) {
   const el = document.getElementById('toast');
   if (!el) return;   // DOM 未就绪(极早期调用)时不要抛错
   el.textContent = msg;
@@ -5784,8 +5828,25 @@ function showToast(msg, type = 'ok') {
   el.classList.remove('hidden');
   clearTimeout(el._timer);
   // 长消息给更长的停留时间(错误详情动辄两三行, 2.5s 读不完)
-  const ms = Math.min(6000, 2500 + Math.max(0, String(msg || '').length - 20) * 40);
-  el._timer = setTimeout(() => el.classList.add('hidden'), ms);
+  let ms = Math.min(6000, 2500 + Math.max(0, String(msg || '').length - 20) * 40);
+  const act = (typeof action === 'function') ? { label: '', onClick: action } : action;
+  if (act && typeof act.onClick === 'function') {
+    el.classList.add('toast-action');
+    el.onclick = function () {
+      clearTimeout(el._timer);
+      el.classList.add('hidden');
+      el.onclick = null;
+      try { act.onClick(); } catch (e) { jsLog('E', 'Toast', '动作失败: ' + e.message); }
+    };
+    ms = Math.max(ms, 6000);   // 需要用户反应的提示至少留 6s
+  } else {
+    el.classList.remove('toast-action');
+    el.onclick = null;
+  }
+  el._timer = setTimeout(function () {
+    el.classList.add('hidden');
+    el.onclick = null;
+  }, ms);
 }
 
 function vibrate(ms = 50) {

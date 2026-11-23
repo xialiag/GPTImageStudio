@@ -961,3 +961,6 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 }
 .ref-item .ref-move-l { left: 3px; }
 .ref-item .ref-move-r { right: 3px; }
+
+/* 带动作的 toast(如"撤销"): 默认 pointer-events:none 不拦触摸, 有动作时才可点 */
+.toast.toast-action { pointer-events: auto; cursor: pointer; border-color: var(--accent); }

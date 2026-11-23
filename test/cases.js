@@ -643,6 +643,69 @@ const e2eGenerateFailure = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 21. 删除历史后 6 秒内可撤销(文件不能被提前删掉) ----------
+const deleteUndo = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 100, prompt: '要删的', savedPath: '/f/del.png', format: 'png', mime: 'image/png' },
+      { timestamp: 200, prompt: '留着的', savedPath: '/f/keep.png', format: 'png', mime: 'image/png' }
+    ]));
+    window.__deleted = [];
+    window.NativeBridge.deleteSavedFile = function(p){ window.__deleted.push(p); return true; };
+    switchTab('history');
+    loadHistory();
+    await new Promise(function(r){ setTimeout(r, 300); });
+
+    deleteHistoryByTs(100);
+    await new Promise(function(r){ setTimeout(r, 200); });
+    var afterDelete = JSON.parse(localStorage.getItem('gpt_history') || '[]').length;
+
+    undoLastHistoryDelete();
+    await new Promise(function(r){ setTimeout(r, 300); });
+    var afterUndo = JSON.parse(localStorage.getItem('gpt_history') || '[]');
+    return JSON.stringify({
+      afterDelete: afterDelete,
+      afterUndoCount: afterUndo.length,
+      restoredPrompt: afterUndo.find(function(h){ return h.timestamp === 100; }) ? afterUndo[0].prompt : null,
+      fileDeleted: window.__deleted.length,
+      domCount: document.querySelectorAll('#historyGrid .history-item').length
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.afterDelete, 1, '删除后应只剩 1 条');
+  assert.equal(x.afterUndoCount, 2, '撤销后应恢复 2 条');
+  assert.equal(x.fileDeleted, 0, '撤销窗口内不能删文件(否则撤销回来也没有图)');
+  assert.equal(x.domCount, 2, '撤销后 UI 应重新渲染 2 张卡片');
+  page.assertNoPageErrors();
+};
+
+// ---------- 22. 撤销窗口结束后文件真的被删 ----------
+const deleteCommitsAfterWindow = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 100, prompt: '要删的', savedPath: '/f/del.png', refSavedPath: '/f/ref.png', format: 'png', mime: 'image/png' }
+    ]));
+    window.__deleted = [];
+    window.NativeBridge.deleteSavedFile = function(p){ window.__deleted.push(p); return true; };
+    switchTab('history');
+    loadHistory();
+    deleteHistoryByTs(100);
+    // 窗口是 6s, 等 6.8s
+    await new Promise(function(r){ setTimeout(r, 6800); });
+    return JSON.stringify({
+      deleted: window.__deleted.slice().sort(),
+      histCount: JSON.parse(localStorage.getItem('gpt_history') || '[]').length
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.histCount, 0, '历史应保持已删除');
+  assert.equal(x.deleted, ['/f/del.png', '/f/ref.png'], '窗口结束后应删掉主图与参考原图两个文件');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
@@ -698,6 +761,8 @@ const CASES = [
       httpRequest: `reply(id, { status: 401, headers: {}, body: JSON.stringify({ error: { message: 'invalid_api_key' } }) });`,
     } }),
   }],
+  ['删除历史可撤销(窗口内不删文件)', deleteUndo],
+  ['删除窗口结束后真删文件', deleteCommitsAfterWindow],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
