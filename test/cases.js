@@ -451,6 +451,70 @@ const renderLayerIdempotent = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 17. 全渲染路径注入扫描 ----------
+// 一条用例覆盖 15 个 innerHTML 渲染点: 把恶意 payload 塞进所有会进入 DOM 的 state 字段,
+// 逐个渲染后扫全 DOM, 检查有没有 onerror 属性或注入的 img 节点。
+// 曾在 renderPresets 抓到真实漏洞(size/quality/model 未转义)。
+const xssAllRenderPaths = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var P = '"><img src=xx onerror="window.__pwn=1">';
+    var found = [];
+    function fresh() {
+      ['#promptList','#presetList','#promptHistoryList','#profileList','#wsBar','#customSizes',
+       '#historyGrid','#refHistoryGrid','#csModelMenu','#llmModelMenu','#visionModelMenu',
+       '#llmBaseUrlVal','#aiPresetVal','#taskStatusBody','#urlPreview','#toast'].forEach(function(sel){
+        var el = document.querySelector(sel); if (el) el.innerHTML = '';
+      });
+      window.__pwn = 0;
+    }
+    function scan(label) {
+      var bad = [];
+      document.querySelectorAll('*').forEach(function(el){
+        if (el.getAttribute && el.getAttribute('onerror')) bad.push(el.tagName);
+        if (el.tagName === 'IMG' && el.getAttribute('src') === 'xx') bad.push('img:xx');
+      });
+      if (window.__pwn) bad.push('pwn');
+      if (bad.length) found.push(label + ' -> ' + bad.slice(0,4).join(','));
+      window.__pwn = 0;
+    }
+    state.customPrompts = [{ id: 'c-1', name: P, prompt: P, category: 'reality', tags: [P], builtin: false }];
+    state.presets = [{ name: P, size: P, quality: P, model: P, style: P }];
+    state.promptHistory = [P];
+    state.profiles = [{ name: P, baseUrl: 'https://a.ai', apiKey: 'k', model: P, apiMode: 'responses' }];
+    state.activeProfile = 0;
+    state.workspaces = [{ id: 'w0', name: P }];
+    state.customSizes = [{ w: 640, h: 480, ratio: P }];
+    state.imageModels = [P];
+    localStorage.setItem('gpt_history', JSON.stringify([{ timestamp: 1, prompt: P, model: P, savedPath: '/f/a.png', format: 'png', mime: 'image/png' }]));
+    localStorage.setItem('gpt_refHistory', JSON.stringify([{ savedPath: '/f/r.png', name: P, mime: 'image/png', ts: 1 }]));
+
+    var steps = [
+      ['renderPrompts', function(){ state.promptLibView='mine'; state.promptCat='all'; renderPrompts(); }],
+      ['renderPresets', function(){ renderPresets(); }],
+      ['renderPromptHistory', function(){ renderPromptHistory(); }],
+      ['renderProfileList', function(){ renderProfileList(); }],
+      ['renderWsBar', function(){ renderWsBar(); }],
+      ['renderCustomSizes', function(){ renderCustomSizes(); }],
+      ['loadHistory', function(){ switchTab('history'); loadHistory(); }],
+      ['renderRefHistory', function(){ renderRefHistory(); }],
+      ['renderImageModelMenu', function(){ renderImageModelMenu(); }],
+      ['renderLlmModelMenu', function(){ renderLlmModelMenu(); }],
+      ['renderVisionModelMenu', function(){ renderVisionModelMenu(); }],
+      ['renderLlmConfig', function(){ renderLlmConfig(); }],
+      ['renderAiPreset', function(){ renderAiPreset(); }],
+      ['updateTaskStatus', function(){ updateTaskStatus(P, 'error'); }],
+      ['updateUrlPreview', function(){ state.baseUrl = 'https://a.ai'; updateUrlPreview(); }],
+    ];
+    steps.forEach(function(s){ fresh(); try { s[1](); } catch(e) { found.push(s[0] + ' -> THROW:' + e.message); } scan(s[0]); });
+    return JSON.stringify({ found: found });
+  })()`);
+  const out = JSON.parse(r);
+  assert.equal(out.found, [], '所有渲染路径都必须转义用户数据: ' + JSON.stringify(out.found));
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
@@ -493,6 +557,7 @@ const CASES = [
     } }),
   }],
   ['渲染层幂等且回填所有输入', renderLayerIdempotent],
+  ['全渲染路径注入扫描', xssAllRenderPaths],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },

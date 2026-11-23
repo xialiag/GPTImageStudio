@@ -1487,8 +1487,15 @@ function loadPersistedSettings() {
   }).map(function (s) {
     return { w: Number(s.w), h: Number(s.h), ratio: typeof s.ratio === 'string' && s.ratio ? s.ratio : (s.w + 'x' + s.h) };
   });
+  // 条目级校验: 不只是"是对象且 name 是字符串"—— size/quality/model/style 都会被
+  // 拼进 innerHTML, 非字符串值(对象/数组)会让渲染层拿到意外内容, 这里统一拍平成字符串
   state.presets = safeParseJSON('gpt_presets', []).filter(function (p) {
     return p && typeof p === 'object' && typeof p.name === 'string';
+  }).map(function (p) {
+    const str = function (v) { return (typeof v === 'string' || typeof v === 'number') ? String(v) : ''; };
+    return Object.assign({}, p, {
+      size: str(p.size), quality: str(p.quality), model: str(p.model), style: str(p.style),
+    });
   });
   state.promptHistory = safeParseJSON('gpt_promptHistory', []).filter(function (p) {
     return typeof p === 'string' && p;
@@ -2337,8 +2344,10 @@ function renderPresets() {
   state.presets.forEach((p, i) => {
     const div = document.createElement('div');
     div.className = 'preset-item';
+    // size/quality/model 也必须转义: 它们来自 state 快照, 而 preset 数据是存在
+    // localStorage 里的(可被手工改/旧版本污染), 直接拼进 innerHTML 就是属性注入点
     div.innerHTML = '<span class="preset-name" onclick="applyPreset(' + i + ')">' + escapeHtml(p.name) + '</span>'
-      + '<span class="preset-info">' + p.size + ' · ' + p.quality + ' · ' + p.model + '</span>'
+      + '<span class="preset-info">' + escapeHtml(p.size) + ' · ' + escapeHtml(p.quality) + ' · ' + escapeHtml(p.model) + '</span>'
       + '<button class="btn-sm" onclick="deletePreset(' + i + ')" style="color:var(--error)">删除</button>';
     container.appendChild(div);
   });
