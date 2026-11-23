@@ -515,6 +515,43 @@ const xssAllRenderPaths = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 18. 批处理网格的文件名注入 ----------
+// batch-mode.js 有自己的 escapeHtml(曾用 textContent→innerHTML 实现, 不转义引号),
+// 文件名来自用户的 File 对象, 可以任意构造 → 必须验证属性上下文也安全
+const batchGridFileNameInjection = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    BatchMode.init && BatchMode.init();
+    var input = document.querySelector('input[type=file]');
+    if (!input) return JSON.stringify({ err: 'no-input' });
+    var evil = 'a' + String.fromCharCode(34) + ' onerror=' + String.fromCharCode(34)
+             + 'window.__pwn=1' + String.fromCharCode(34) + '.png';
+    var dt = new DataTransfer();
+    var png = new Uint8Array([137,80,78,71,13,10,26,10]);
+    dt.items.add(new File([png], evil, { type: 'image/png' }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise(function(r){ setTimeout(r, 800); });
+    var grid = document.getElementById('bmGrid');
+    var img = grid ? grid.querySelector('img') : null;
+    var nameEl = grid ? grid.querySelector('.bm-name') : null;
+    return JSON.stringify({
+      pwned: window.__pwn === 1,
+      imgAttrs: img ? img.getAttributeNames() : null,
+      nameHasRawQuote: nameEl ? nameEl.innerHTML.indexOf('"onerror') >= 0 : null,
+      files: BatchMode.getFiles().length
+    });
+  })()`);
+  const x = JSON.parse(r);
+  if (x.err) throw new Error('找不到文件输入框: ' + x.err);
+  assert.ok(!x.pwned, '批处理网格不能通过文件名注入');
+  assert.equal(x.imgAttrs, ['alt', 'src'], '缩略图应只有 alt/src 两个属性');
+  assert.ok(!x.nameHasRawQuote, '文件名在标签体内也不应保留未转义的引号');
+  assert.equal(x.files, 1, '文件应正常加入');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
@@ -558,6 +595,7 @@ const CASES = [
   }],
   ['渲染层幂等且回填所有输入', renderLayerIdempotent],
   ['全渲染路径注入扫描', xssAllRenderPaths],
+  ['批处理文件名注入防护', batchGridFileNameInjection],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
