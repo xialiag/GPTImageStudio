@@ -4780,8 +4780,25 @@ function _histPump() {
     // 列表批量加载不走 cachedReadFile: 历史最多 120 张 × 3MB 会把 32MB 的原图缓存瞬间冲满,
     // 把预览/对比真正需要的原图挤出去, 导致列表和预览都反复重读盘。
     // 列表只需缩略图, 缩略图有独立的 _refThumbCache(200 条)接管复用。
+    // 读不到图时给出明确占位: 文件可能已被系统清理/用户删除。原来静默 return,
+    // 卡片会留下一个纯背景色空块, 用户分不清是"还在加载""图丢了"还是"坏了"
+    const _markLost = function () {
+      if (!job.el.isConnected) return;
+      if (job.onLoaded) { try { job.onLoaded(''); } catch (e) {} return; }
+      if (job.img && job.img.isConnected) {
+        job.img.removeAttribute('src');
+        job.img.style.display = 'none';
+        if (!job.el.querySelector('.img-lost')) {
+          const ph = document.createElement('div');
+          ph.className = 'img-lost';
+          ph.textContent = '图已丢失';
+          job.el.appendChild(ph);
+        }
+      }
+    };
     bridgeInvoke('readSavedFileAsync', job.path).then(function(read) {
-      if (!job.el.isConnected || typeof read !== 'string' || !read) return;
+      if (!job.el.isConnected) return;
+      if (typeof read !== 'string' || !read) { _markLost(); return; }
       // 回调抛错不能让槽位泄漏(否则并发数永久卡死, 之后所有图都不加载)
       try {
         if (job.onLoaded) { job.onLoaded(read || ''); }
@@ -4792,7 +4809,7 @@ function _histPump() {
           });
         }
       } catch (e) { console.error('lazy image paint error', e); }
-    }).catch(function() {}).finally(function() {
+    }).catch(function() { _markLost(); }).finally(function() {
       _histImgIO.active--;
       _histPump();
     });

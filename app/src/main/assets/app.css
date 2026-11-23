@@ -927,3 +927,9 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
   border-radius: var(--radius-sm); background: var(--bg-input); color: var(--accent);
   word-break: break-all; }
 .url-preview .up-sep { color: var(--fg-muted); }
+
+/* 历史卡片图片读取失败(文件被清理/删除)时的占位: 让用户知道是丢了而不是还在转圈 */
+.history-item .img-lost, .ref-history-item .img-lost, .bm-orig .img-lost {
+  width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+  background: var(--bg-input); color: var(--fg-dim); font-size: var(--fs-xs);
+}
