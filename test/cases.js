@@ -706,6 +706,68 @@ const deleteCommitsAfterWindow = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 23. 参考图单张删除也可撤销(原来点 ✕ 直接删文件) ----------
+const refDeleteUndo = async (page) => {
+  const refHistory = [
+    { savedPath: '/f/r0.png', name: 'r0', mime: 'image/png', ts: 0 },
+    { savedPath: '/f/r1.png', name: 'r1', mime: 'image/png', ts: 1 },
+    { savedPath: '/f/r2.png', name: 'r2', mime: 'image/png', ts: 2 },
+  ];
+  const mock = buildMock({ refHistory });
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    window.__deleted = [];
+    window.NativeBridge.deleteSavedFile = function(p){ window.__deleted.push(p); return true; };
+    switchTab('refhistory');
+    renderRefHistory();
+    await new Promise(function(r){ setTimeout(r, 400); });
+
+    deleteRefHistoryItem(1);              // 删中间那张
+    await new Promise(function(r){ setTimeout(r, 200); });
+    var afterDelete = parseArray('gpt_refHistory').map(function(x){ return x.name; });
+
+    undoLastRefDelete();
+    await new Promise(function(r){ setTimeout(r, 300); });
+    var afterUndo = parseArray('gpt_refHistory').map(function(x){ return x.name; });
+    return JSON.stringify({
+      afterDelete: afterDelete,
+      afterUndo: afterUndo,
+      fileDeleted: window.__deleted.length,
+      domCount: document.querySelectorAll('#refHistoryGrid .ref-history-item').length
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.afterDelete, ['r0', 'r2'], '删除后应剩 r0/r2');
+  assert.equal(x.afterUndo, ['r0', 'r1', 'r2'], '撤销应把 r1 插回原位置(顺序不能乱)');
+  assert.equal(x.fileDeleted, 0, '撤销窗口内不能删文件');
+  assert.equal(x.domCount, 3, '撤销后 UI 应重新渲染 3 张');
+  page.assertNoPageErrors();
+};
+
+// ---------- 24. 参考图撤销窗口结束后文件真的被删 ----------
+const refDeleteCommits = async (page) => {
+  const mock = buildMock({ refHistory: [{ savedPath: '/f/only.png', name: 'only', mime: 'image/png', ts: 0 }] });
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    window.__deleted = [];
+    window.NativeBridge.deleteSavedFile = function(p){ window.__deleted.push(p); return true; };
+    switchTab('refhistory');
+    renderRefHistory();
+    await new Promise(function(r){ setTimeout(r, 300); });
+    deleteRefHistoryItem(0);
+    await new Promise(function(r){ setTimeout(r, 6800); });
+    return JSON.stringify({
+      deleted: window.__deleted,
+      count: parseArray('gpt_refHistory').length
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.count, 0, '历史应保持已删除');
+  assert.equal(x.deleted, ['/f/only.png'], '窗口结束后应真正删文件');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
@@ -763,6 +825,16 @@ const CASES = [
   }],
   ['删除历史可撤销(窗口内不删文件)', deleteUndo],
   ['删除窗口结束后真删文件', deleteCommitsAfterWindow],
+  ['参考图删除可撤销(插回原位置)', refDeleteUndo, {
+    mock: buildMock({ refHistory: [
+      { savedPath: '/f/r0.png', name: 'r0', mime: 'image/png', ts: 0 },
+      { savedPath: '/f/r1.png', name: 'r1', mime: 'image/png', ts: 1 },
+      { savedPath: '/f/r2.png', name: 'r2', mime: 'image/png', ts: 2 },
+    ] }),
+  }],
+  ['参考图删除窗口结束后真删文件', refDeleteCommits, {
+    mock: buildMock({ refHistory: [{ savedPath: '/f/only.png', name: 'only', mime: 'image/png', ts: 0 }] }),
+  }],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },

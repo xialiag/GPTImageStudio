@@ -5269,17 +5269,44 @@ function deleteSelectedRefHistory() {
   });
 }
 
+// 待确认删除的参考图: 与历史删除同一套思路 —— 先从列表摘掉, 6 秒后才删文件, 期间可撤销。
+// 原来点 ✕ 就立刻删文件, 而参考图最多 60 张、每张都是用户上传/生成的原图, 误触即永久丢失。
+let _pendingRefDelete = null;
+
 function deleteRefHistoryItem(i) {
   const rh = parseArray('gpt_refHistory').filter(function (x) { return x && typeof x === 'object' && typeof x.savedPath === 'string'; });
   const item = rh[i];
-  if (item && item.savedPath && hasNativeBridge() && NativeBridge.deleteSavedFile) {
-    try { NativeBridge.deleteSavedFile(item.savedPath); } catch (e) {}
-    invalidateFileCache(item.savedPath);   // 同步清读图缓存, 否则同路径重传会显示旧图
-  }
+  if (!item) return;
   rh.splice(i, 1);
   safeSetItem('gpt_refHistory', JSON.stringify(rh));
   renderRefHistory();
-  showToast('参考图已删除');
+  // 上一笔尚未提交就删下一张 → 立即提交上一笔, 不累积待删项
+  if (_pendingRefDelete) {
+    clearTimeout(_pendingRefDelete.timer);
+    commitFileDelete(_pendingRefDelete.item);
+    _pendingRefDelete = null;
+  }
+  const timer = setTimeout(function () {
+    commitFileDelete(item);
+    _pendingRefDelete = null;
+  }, 6000);
+  _pendingRefDelete = { item: item, index: i, timer: timer };
+  showToast('已删除，点此撤销', 'warn', { label: '撤销', onClick: undoLastRefDelete });
+}
+
+function undoLastRefDelete() {
+  if (!_pendingRefDelete) return;
+  clearTimeout(_pendingRefDelete.timer);
+  const item = _pendingRefDelete.item;
+  const index = _pendingRefDelete.index;
+  _pendingRefDelete = null;
+  const rh = parseArray('gpt_refHistory');
+  // 期间可能又新增/删除了别的, 索引可能越界 → 夹到合法范围
+  const at = Math.max(0, Math.min(index, rh.length));
+  rh.splice(at, 0, item);
+  safeSetItem('gpt_refHistory', JSON.stringify(rh));
+  renderRefHistory();
+  showToast('已撤销删除');
 }
 
 function clearRefHistory() {
