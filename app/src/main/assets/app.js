@@ -2664,16 +2664,28 @@ function makeRefThumb(b64, mime, cb) {
   const full = isDataUrl ? B : ('data:' + (mime || 'image/png') + ';base64,' + B);
   img.onload = function () {
     try {
-      const MAX = 200;
+      // 缩略图尺寸必须按 devicePixelRatio 算: 固定 200px 在 dpr 2.75 的手机上,
+      // 历史卡片(约 176 CSS px, 需要约 484 物理像素)会被放大 2.4 倍显示 → 明显发糊。
+      // 取"最大显示宽度 × dpr", 上限 512(再大对内存不划算), 下限 200。
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const MAX = Math.min(512, Math.max(200, Math.round(180 * dpr)));
       const k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
       const w = Math.max(1, Math.round(img.naturalWidth * k));
       const h = Math.max(1, Math.round(img.naturalHeight * k));
       const c = document.createElement('canvas');
       c.width = w; c.height = h;
-      c.getContext('2d').drawImage(img, 0, 0, w, h);
-      const url = c.toDataURL('image/jpeg', 0.75);
+      const ctx = c.getContext('2d');
+      // 缩小图片时开启高质量重采样, 默认的 low 会让细节糊成一片
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+      // webp 同画质体积约为 jpeg 的 60~70%; 不支持时 toDataURL 会返回 png 头, 此时回退 jpeg
+      let url = c.toDataURL('image/webp', 0.85);
+      if (!url || url.indexOf('data:image/webp') !== 0) url = c.toDataURL('image/jpeg', 0.85);
       // 上限要覆盖历史页条目数(120) + 参考图历史(60), 否则滚动到底再回来缩略图会全部重算
-      // (每张都要重新解码原图再缩放, 是历史页滚动卡顿的主因)
+      // (每张都要重新解码原图再缩放, 是历史页滚动卡顿的主因)。
+      // 注意体积代价: 495px webp 约 60~70KB/张, 200 条约 13MB —— 都是字符串不是位图,
+      // 在 256MB 堆内安全; 位图只在 DOM 中可见的十几张里存在(懒加载 + 浏览器自动淘汰)。
       if (_refThumbCache.size > 200) {
         const first = _refThumbCache.keys().next().value;
         _refThumbCache.delete(first);
