@@ -4202,6 +4202,7 @@ function resultAction(el, action) {
     case 'compare': openRefCompare({ dataset: { src: src, ref: img.refSavedPath || (img.isEdit ? state.lastEditRefSavedPath : '') || '' } }); break;
     case 'refineSelect': toggleRefineSelect(el, src); break;
     case 'useAsRef': useResultAsReference(img); break;
+    case 'variant': regenerateVariant(img); break;
   }
 }
 
@@ -4231,6 +4232,50 @@ async function previewUseAsRef() {
   switchTab('generate');
   const p = document.getElementById('promptInput');
   if (p) { try { p.focus(); } catch (e) {} }
+}
+
+/**
+ * 生成变体: 用这张图当时的参数 + 同一提示词再生成一批, 种子随机。
+ * 这是"看到满意的图想再来几张类似"的直接入口。
+ */
+async function regenerateVariant(img) {
+  const p = img && img._params;
+  const prompt = (img && img.prompt) || state.lastGeneratePrompt || '';
+  if (!prompt) { showToast('缺少提示词，无法生成变体', 'error'); return; }
+  if (!p) { showToast('缺少生成参数，请重新生成一次', 'warn'); return; }
+
+  // 先切任务类型(它会把模型回落到新分类的合法值), 再写回原模型
+  const wantTask = p.taskType === 'video' ? 'video' : 'image';
+  if (wantTask !== state.taskType) setTaskType(wantTask, false);
+
+  state.size = p.size || state.size;
+  state.quality = p.quality || state.quality;
+  state.format = p.format || state.format;
+  state.n = p.n || state.n;
+  state.style = p.style || '';
+  state.negativePrompt = p.negativePrompt || '';
+  if (p.background !== undefined) state.background = p.background;
+  if (p.moderation !== undefined) state.moderation = p.moderation;
+  if (p.inputFidelity !== undefined) state.inputFidelity = p.inputFidelity;
+  if (p.outputCompression !== undefined) state.outputCompression = p.outputCompression;
+  if (p.model) state.model = p.model;
+  ensureModelUsable();
+  // 关键: 换种子。留空 = 让上游随机, 才能得到"同一提示词的不同版本"。
+  // 必须同时清空输入框: generate() 开头会 syncLiveInputsBeforeRequest() 从 DOM 回读,
+  // 用户之前填过的 seed 会被顶回来, 变体就变成"完全相同的参数再跑一次"
+  state.seed = '';
+  const _seedEl = document.getElementById('seedInput');
+  if (_seedEl) _seedEl.value = '';
+
+  document.getElementById('promptInput').value = prompt;
+  const cc = document.getElementById('charCount');
+  if (cc) cc.textContent = prompt.length;
+  syncParamControls();
+  syncCustomSelect('csModel', 'model', state.model);
+  applyModelCapabilities();
+  switchTab('generate');
+  showToast('已按原参数重新生成（种子随机）');
+  await generate();
 }
 
 async function useResultAsReference(img) {
@@ -4300,21 +4345,25 @@ function resultItemHTML(img, isEdit, idx) {
             <rect x="9" y="9" width="13" height="13" rx="2"/>
             <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
           </svg>
-          复制
         </button>
         <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'edit')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
             <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
           </svg>
-          编辑
         </button>
-        <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'useAsRef')" title="把这张结果图作为参考图，继续微调/生成变体">
+        <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'variant')" title="按这张图的参数再生成一批（种子随机）">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 12v7a1 1 0 0 0 1 1h7"/><path d="M20 12V5a1 1 0 0 0-1-1h-7"/>
-            <path d="M14 4l6 6"/><path d="M10 20l-6-6"/>
+            <path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/>
+            <path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/>
           </svg>
-          设为参考
+        </button>
+        <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'useAsRef')" title="把这张结果图作为参考图，继续微调">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7"/>
+            <line x1="16" y1="5" x2="22" y2="5"/><line x1="19" y1="2" x2="19" y2="8"/>
+            <circle cx="9" cy="9" r="2"/><path d="M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
+          </svg>
         </button>`;
   return `
       ${mediaEl}
@@ -4331,12 +4380,10 @@ function resultItemHTML(img, isEdit, idx) {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
           </svg>
-          目录
         </button>
         ${imgOnlyActions}
         ${isEdit ? `<button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'refine')" title="用此图与原图对比，完善反推提示词">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="13" height="13"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
-          完善提示词
         </button>
         <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'compare')" title="生成图与原图分屏对比查看">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="13" height="13"><path d="M12 3v18"/><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
@@ -4353,6 +4400,17 @@ function appendResultImage(img, isEdit, prompt) {
   // 把本次生成用的 prompt 钉在这张结果图上: 否则预览/编辑只能回落到全局
   // state.lastGeneratePrompt, 跨轮次或用户改了输入框时就会张冠李戴
   if (prompt && !img.prompt) img.prompt = prompt;
+  // 同理把本次生成的参数钉在这张图上 —— "生成变体"要用它复现同样的尺寸/质量/模型,
+  // 只靠 state._genParams 不行(它在 generate 结束时就被清空了)
+  if (!img._params) {
+    const _p = state._genParams || snapshotGenParams();
+    img._params = {
+      size: _p.size, quality: _p.quality, format: _p.format, n: _p.n, style: _p.style,
+      model: _p.model, negativePrompt: _p.negativePrompt, background: _p.background,
+      moderation: _p.moderation, inputFidelity: _p.inputFidelity,
+      outputCompression: _p.outputCompression, apiMode: state.apiMode, taskType: state.taskType,
+    };
+  }
   const idx = _resultImages.length;
   _resultImages.push(img);
   const isSel = state.refineSelected.indexOf(idx) >= 0;
