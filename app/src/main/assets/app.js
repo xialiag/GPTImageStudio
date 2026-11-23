@@ -3238,7 +3238,13 @@ async function generate() {
     const isEdit = state.references.length > 0;
     const result = [];
     // 流式展示: 完成一张立即追加到结果区(不用等全部)
-    const onImage = (img) => { result.push(img); appendResultImage(img, isEdit, prompt); };
+    const onImage = (img) => {
+      result.push(img);
+      appendResultImage(img, isEdit, prompt);
+      // 立即落盘 + 入库: 原来要等全部生成完才 saveImagesHistory, 中途被系统杀进程/
+      // WebView 重载时, 已经生成好的图既不落盘也不在历史里 —— 用户等完几分钟却什么都没有
+      persistOneImage(img, prompt, isEdit);
+    };
     if (state.taskType === 'video') {
       updateStatus('正在生成视频...');
       const v = await generateVideo(prompt);
@@ -3639,28 +3645,39 @@ async function generateImageViaResponsesAPI(prompt, onImage) {
   if (count === 1) {
     const body = buildResponsesImageBody(prompt, null);
     const resp = await apiRequest(url, 'POST', apiJsonHeaders(), body);
-    const imgs = await parseResponsesImageResponse(resp, prompt, false);
-    imgs.forEach(im => onImage && onImage(im));
+    const imgs = parseResponsesImageResponseRaw(resp, prompt);
+    if (imgs.length === 0) throw new Error('未获取到生成的图片');
+    imgs.forEach(im => { if (onImage) onImage(im); });
+    if (!onImage) await saveImagesHistory(imgs, prompt, false);
     return imgs;
   }
   const jobs = [];
-  for (let i = 0; i < count; i++) {
-    const body = buildResponsesImageBody(prompt, null);
-    jobs.push(apiRequest(url, 'POST', apiJsonHeaders(), body));
-  }
-  // 逐张捕获失败: n>1 时一张出错(限流/内容审核/超时)不能把已成功的图一起丢掉
-  const resps = await Promise.all(jobs.map(function (p) { return p.catch(function (e) { return { __err: e }; }); }));
   const all = [];
   const errors = [];
-  // 每张完成即回调 onImage(先落盘历史, 后逐张展示)
-  resps.forEach(resp => {
-    if (!resp || resp.__err) { errors.push(resp && resp.__err ? (resp.__err.message || '' + resp.__err) : 'request failed'); return; }
-    try { parseResponsesImageResponseRaw(resp, prompt).forEach(im => { all.push(im); onImage && onImage(im); }); }
-    catch (e) { errors.push(e.message || String(e)); }
-  });
+  let doneCount = 0;
+  for (let i = 0; i < count; i++) {
+    const body = buildResponsesImageBody(prompt, null);
+    // 每张单独 then: 原来用 Promise.all 后再统一 forEach, 看似"逐张回调"其实是
+    // 等全部完成才回调 —— 只要有一张挂住/很久, 已完成的图既不入库也不展示
+    jobs.push(
+      apiRequest(url, 'POST', apiJsonHeaders(), body).then(function (resp) {
+        parseResponsesImageResponseRaw(resp, prompt).forEach(function (im) {
+          all.push(im);
+          if (onImage) onImage(im);
+        });
+      }).catch(function (e) {
+        errors.push(e && e.message ? e.message : 'request failed');   // 单张失败不影响其它
+      }).finally(function () {
+        doneCount++;
+        if (onImage && doneCount < count) updateStatus('已完成 ' + doneCount + '/' + count + ' 张...');
+      })
+    );
+  }
+  await Promise.all(jobs);
   if (all.length === 0) throw new Error(errors.length ? (errors[0] || '未获取到生成的图片') : '未获取到生成的图片');
   if (errors.length) showToast('部分生成失败（' + errors.length + '/' + count + '）：' + errors[0], 'warn');
-  await saveImagesHistory(all, prompt, false);
+  // onImage 存在时调用方已逐张保存(persistOneImage), 这里不能重复入库
+  if (!onImage) await saveImagesHistory(all, prompt, false);
   return all;
 }
 
@@ -3723,7 +3740,7 @@ async function generateImageViaImagesAPI(prompt, onImage) {
     });
   }
   if (images.length === 0) throw new Error('未获取到生成的图片');
-  await saveImagesHistory(images, prompt, false);
+  if (!onImage) await saveImagesHistory(images, prompt, false);
   return images;
 }
 
@@ -3767,25 +3784,36 @@ async function generateEditViaResponsesAPI(prompt, onImage) {
   if (count === 1) {
     const body = buildResponsesEditBody(prompt);
     const resp = await apiRequest(url, 'POST', apiJsonHeaders(), body);
-    const imgs = await parseResponsesImageResponse(resp, prompt, true);
-    imgs.forEach(im => onImage && onImage(im));
+    const imgs = parseResponsesImageResponseRaw(resp, prompt);
+    if (imgs.length === 0) throw new Error('未获取到生成的图片');
+    imgs.forEach(im => { if (onImage) onImage(im); });
+    if (!onImage) await saveImagesHistory(imgs, prompt, true);
     return imgs;
   }
   const jobs = [];
-  for (let i = 0; i < count; i++) {
-    jobs.push(apiRequest(url, 'POST', apiJsonHeaders(), buildResponsesEditBody(prompt)));
-  }
-  const resps = await Promise.all(jobs.map(function (p) { return p.catch(function (e) { return { __err: e }; }); }));
   const all = [];
   const errors = [];
-  resps.forEach(resp => {
-    if (!resp || resp.__err) { errors.push(resp && resp.__err ? (resp.__err.message || '' + resp.__err) : 'request failed'); return; }
-    try { parseResponsesImageResponseRaw(resp, prompt).forEach(im => { all.push(im); onImage && onImage(im); }); }
-    catch (e) { errors.push(e.message || String(e)); }
-  });
+  let doneCount = 0;
+  for (let i = 0; i < count; i++) {
+    // 每张单独 then(同文生图): 等全部完成再回调会让已完成的图既不入库也不展示
+    jobs.push(
+      apiRequest(url, 'POST', apiJsonHeaders(), buildResponsesEditBody(prompt)).then(function (resp) {
+        parseResponsesImageResponseRaw(resp, prompt).forEach(function (im) {
+          all.push(im);
+          if (onImage) onImage(im);
+        });
+      }).catch(function (e) {
+        errors.push(e && e.message ? e.message : 'request failed');
+      }).finally(function () {
+        doneCount++;
+        if (onImage && doneCount < count) updateStatus('已完成 ' + doneCount + '/' + count + ' 张...');
+      })
+    );
+  }
+  await Promise.all(jobs);
   if (all.length === 0) throw new Error(errors.length ? (errors[0] || '未获取到生成的图片') : '未获取到生成的图片');
   if (errors.length) showToast('部分生成失败（' + errors.length + '/' + count + '）：' + errors[0], 'warn');
-  await saveImagesHistory(all, prompt, true);
+  if (!onImage) await saveImagesHistory(all, prompt, true);
   return all;
 }
 
@@ -3863,7 +3891,7 @@ async function generateEditViaImagesAPI(prompt, onImage) {
     });
   }
   if (images.length === 0) throw new Error('未获取到生成的图片');
-  await saveImagesHistory(images, prompt, true);
+  if (!onImage) await saveImagesHistory(images, prompt, true);
   return images;
 }
 
@@ -3945,13 +3973,6 @@ function applyAdvancedParams(body) {
 // style 参数只对 DALL·E 3 有效; gpt-image 系列不支持, 传了会被中转拒绝(unknown_parameter)
 function shouldSendStyle() {
   return !!(state.style && state.model && /dall/i.test(state.model));
-}
-
-// 解析 Responses API 响应
-async function parseResponsesImageResponse(resp, prompt, isEdit) {
-  const images = parseResponsesImageResponseRaw(resp, prompt);
-  await saveImagesHistory(images, prompt, isEdit);
-  return images;
 }
 
 // 纯解析 Responses API 响应(不保存历史)
@@ -4036,22 +4057,34 @@ function snapshotGenParams() {
   };
 }
 
-async function saveImagesHistory(images, prompt, isEdit, paramSnap) {
-  // 优先用生成开始时快照的参数(state._genParams), 避免生成期间用户改参数导致历史记录失真
+/** 构造一条历史记录(供逐张保存与批量保存共用, 避免字段清单两处漂移) */
+function historyItemOf(img, prompt, isEdit, paramSnap) {
+  // 优先用生成开始时快照的参数(state._genParams), 避免生成期间用户改参数导致历史失真
   const p = paramSnap || state._genParams || snapshotGenParams();
+  return {
+    prompt, revisedPrompt: img.revised_prompt, b64: img.b64, url: img.url,
+    // mime 必须落进历史: 渲染历史/预览时用它拼 data URL, 否则用当前设置会拼出坏图
+    mime: img.mime || null,
+    kind: img.kind || 'image', duration: img.duration,
+    size: p.size, quality: p.quality, model: p.model,
+    format: p.format, seed: p.seed, style: p.style,
+    n: p.n, negativePrompt: p.negativePrompt,
+    background: p.background, moderation: p.moderation,
+    inputFidelity: p.inputFidelity, outputCompression: p.outputCompression,
+    timestamp: Date.now(), isEdit: !!isEdit,
+  };
+}
+
+/** 逐张即时落盘+入库: 进程/WebView 中途被杀时, 已完成的图不会凭空消失 */
+function persistOneImage(img, prompt, isEdit, paramSnap) {
+  return saveToHistory(historyItemOf(img, prompt, isEdit, paramSnap)).catch(function (e) {
+    try { jsLog('W', 'History', '逐张落盘失败: ' + (e && e.message)); } catch (_) {}
+  });
+}
+
+async function saveImagesHistory(images, prompt, isEdit, paramSnap) {
   for (const img of (images || [])) {
-    await saveToHistory({
-      prompt, revisedPrompt: img.revised_prompt, b64: img.b64, url: img.url,
-      // mime 必须落进历史: 渲染历史/预览时用它拼 data URL, 否则用当前设置会拼出坏图
-      mime: img.mime || null,
-      kind: img.kind || 'image', duration: img.duration,
-      size: p.size, quality: p.quality, model: p.model,
-      format: p.format, seed: p.seed, style: p.style,
-      n: p.n, negativePrompt: p.negativePrompt,
-      background: p.background, moderation: p.moderation,
-      inputFidelity: p.inputFidelity, outputCompression: p.outputCompression,
-      timestamp: Date.now(), isEdit: !!isEdit,
-    });
+    await saveToHistory(historyItemOf(img, prompt, isEdit, paramSnap));
   }
 }
 
