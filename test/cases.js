@@ -367,6 +367,90 @@ const workspaceRoundTrip = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 15. 数据层可独立工作(不依赖渲染) ----------
+// 拆分 loadSettings 的核心目的: 能单独断言"存了什么 → state 变成什么"
+const dataLayerStandalone = async (page) => {
+  const mock = buildMock({
+    prefs: {
+      gpt_size: '768x768',
+      gpt_quality: 'high',
+      gpt_format: 'jpeg',
+      gpt_n: '2',
+      gpt_seed: '424242',
+      gpt_style: 'anime',
+      gpt_background: 'transparent',
+      gpt_moderation: 'low',
+      gpt_inputFidelity: 'high',
+      gpt_outputCompression: '55',
+      gpt_promptHistory: JSON.stringify(['p1', 'p2', 'p3']),
+    },
+  });
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    // 故意把 state 打乱, 再只调数据层(不碰任何渲染函数)
+    state.size='1x1'; state.quality='auto'; state.format='png'; state.n=1;
+    state.seed=''; state.style=''; state.promptHistory=[];
+    loadPersistedSettings();
+    return JSON.stringify({
+      size: state.size, quality: state.quality, format: state.format, n: state.n,
+      seed: state.seed, style: state.style, background: state.background,
+      moderation: state.moderation, inputFidelity: state.inputFidelity,
+      outputCompression: state.outputCompression,
+      promptHistory: state.promptHistory
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.size, '768x768', '数据层应读回尺寸');
+  assert.equal(x.quality, 'high', '数据层应读回质量');
+  assert.equal(x.format, 'jpeg', '数据层应读回格式');
+  assert.equal(x.n, 2, '数据层应读回张数');
+  assert.equal(x.seed, '424242', '数据层应读回种子');
+  assert.equal(x.style, 'anime', '数据层应读回风格');
+  assert.equal(x.background, 'transparent', '数据层应读回背景');
+  assert.equal(x.moderation, 'low', '数据层应读回审核');
+  assert.equal(x.inputFidelity, 'high', '数据层应读回保真度');
+  assert.equal(x.outputCompression, '55', '数据层应读回压缩率');
+  assert.equal(x.promptHistory, ['p1', 'p2', 'p3'], '数据层应读回历史提示词');
+  page.assertNoPageErrors();
+};
+
+// ---------- 16. 渲染层幂等且覆盖所有输入框 ----------
+const renderLayerIdempotent = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    state.size='640x480'; state.quality='low'; state.format='webp'; state.n=4;
+    state.seed='7'; state.negativePrompt='不要水印'; state.style='vivid';
+    state.outputCompression='88'; state.userIdentifier='uid-1';
+    renderSettingsUI();
+    renderSettingsUI();   // 连调两次不应报错或错乱
+    var activeOf = function(sel){
+      var el = document.querySelector(sel + ' .pill.active, ' + sel + ' .size-btn.active');
+      return el ? (el.dataset.val || el.dataset.size) : null;
+    };
+    return JSON.stringify({
+      seedInput: document.getElementById('seedInput').value,
+      negInput: document.getElementById('negPromptInput').value,
+      compInput: document.getElementById('compressionInput').value,
+      uidInput: document.getElementById('userIdentifierInput').value,
+      qualityActive: activeOf('#qualityGroup'),
+      formatActive: activeOf('#formatGroup'),
+      nActive: activeOf('#nGroup'),
+      styleActive: activeOf('#styleGroup')
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.seedInput, '7', '种子输入框应回填');
+  assert.equal(x.negInput, '不要水印', '负面词输入框应回填');
+  assert.equal(x.compInput, '88', '压缩率输入框应回填');
+  assert.equal(x.uidInput, 'uid-1', '用户标识输入框应回填');
+  assert.equal(x.qualityActive, 'low', '质量 pill 应高亮');
+  assert.equal(x.formatActive, 'webp', '格式 pill 应高亮');
+  assert.equal(x.nActive, '4', '张数 pill 应高亮');
+  assert.equal(x.styleActive, 'vivid', '风格 pill 应高亮');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
@@ -400,6 +484,15 @@ const CASES = [
   }],
   ['参数清单与快照函数一致', paramSpecConsistency],
   ['工作区往返保存参数与参考图', workspaceRoundTrip],
+  ['数据层可独立工作', dataLayerStandalone, {
+    mock: buildMock({ prefs: {
+      gpt_size: '768x768', gpt_quality: 'high', gpt_format: 'jpeg', gpt_n: '2',
+      gpt_seed: '424242', gpt_style: 'anime', gpt_background: 'transparent',
+      gpt_moderation: 'low', gpt_inputFidelity: 'high', gpt_outputCompression: '55',
+      gpt_promptHistory: JSON.stringify(['p1', 'p2', 'p3']),
+    } }),
+  }],
+  ['渲染层幂等且回填所有输入', renderLayerIdempotent],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },

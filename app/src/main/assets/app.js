@@ -1440,19 +1440,26 @@ function renderProfileList() {
 }
 
 // ===== 设置 =====
-function loadSettings() {
+// 枚举白名单: 存量数据(旧版本/手工改/迁移错误)里的非法值会原样发给上游,
+// 表现为 400 或"参数被忽略"(例如 format='jpg' 上游不认, 静默按 png 返回)
+const ENUM_QUALITY = ['auto', 'low', 'medium', 'high'];
+const ENUM_FORMAT = ['png', 'jpeg', 'webp'];
+const ENUM_STYLE = ['', 'vivid', 'natural', 'anime', 'watercolor', 'oil-painting', '3d-render'];
+const ENUM_BG = ['auto', 'opaque', 'transparent'];
+const ENUM_MOD = ['auto', 'low'];
+const ENUM_FID = ['auto', 'low', 'high'];
+
+function pickEnum(val, allowed, fallback) {
+  return allowed.indexOf(val) >= 0 ? val : fallback;
+}
+
+/**
+ * 数据层: 只负责 localStorage → state(含类型收敛、条目校验、旧键迁移), 不渲染任何 UI。
+ * 与 renderSettingsUI() 分离后, 可以单独断言"存了脏数据时 state 被规整成什么"。
+ */
+function loadPersistedSettings() {
   loadProfiles();
-  // 枚举型参数一律走白名单: 存量数据(旧版本/手工改/迁移错误)里的非法值会原样发给上游,
-  // 表现为 400 或"参数被忽略"(例如 format='jpg' 上游不认, 静默按 png 返回)
-  const pickEnum = function (val, allowed, fallback) {
-    return allowed.indexOf(val) >= 0 ? val : fallback;
-  };
-  const ENUM_QUALITY = ['auto', 'low', 'medium', 'high'];
-  const ENUM_FORMAT = ['png', 'jpeg', 'webp'];
-  const ENUM_STYLE = ['', 'vivid', 'natural', 'anime', 'watercolor', 'oil-painting', '3d-render'];
-  const ENUM_BG = ['auto', 'opaque', 'transparent'];
-  const ENUM_MOD = ['auto', 'low'];
-  const ENUM_FID = ['auto', 'low', 'high'];
+
   const _sizeRaw = localStorage.getItem('gpt_size') || '1024x1024';
   state.size = /^\d{1,4}x\d{1,4}$/.test(_sizeRaw) ? _sizeRaw : '1024x1024';
   state.quality = pickEnum(localStorage.getItem('gpt_quality') || 'medium', ENUM_QUALITY, 'medium');
@@ -1464,10 +1471,17 @@ function loadSettings() {
   state.seed = localStorage.getItem('gpt_seed') || '';
   state.negativePrompt = localStorage.getItem('gpt_negPrompt') || '';
   state.style = pickEnum(localStorage.getItem('gpt_style') || '', ENUM_STYLE, '');
+  state.background = pickEnum(localStorage.getItem('gpt_background') || 'auto', ENUM_BG, 'auto');
+  state.moderation = pickEnum(localStorage.getItem('gpt_moderation') || 'auto', ENUM_MOD, 'auto');
+  state.inputFidelity = pickEnum(localStorage.getItem('gpt_inputFidelity') || 'auto', ENUM_FID, 'auto');
+  // 压缩率必须是 0~100 的整数串, 非法值一律清空(不传该参数)
+  const _compRaw = localStorage.getItem('gpt_outputCompression') || '';
+  const _compN = parseInt(_compRaw, 10);
+  state.outputCompression = (_compRaw !== '' && !isNaN(_compN)) ? String(Math.max(0, Math.min(100, _compN))) : '';
+  state.userIdentifier = localStorage.getItem('gpt_userIdentifier') || '';
 
-  // 裸 JSON.parse 遇到损坏数据会抛错并中断整个 DOMContentLoaded → 白屏, 统一兜底
-  // 条目级校验: 数组类型对不代表条目合法, null/缺字段会在 renderCustomSizes /
-  // renderPresets 里直接抛错(白屏)
+  // 裸 JSON.parse 遇到损坏数据会抛错并中断整个 DOMContentLoaded → 白屏, 统一兜底;
+  // 条目级校验: 数组类型对不代表条目合法, null/缺字段会在 render* 里直接抛错
   state.customSizes = safeParseJSON('gpt_customSizes', []).filter(function (s) {
     return s && typeof s === 'object' && isFinite(s.w) && isFinite(s.h) && s.w > 0 && s.h > 0;
   }).map(function (s) {
@@ -1484,42 +1498,12 @@ function loadSettings() {
   state.reversePresetPrompt = localStorage.getItem('gpt_reversePresetPrompt') || '';
   state.reversePresetMode = localStorage.getItem('gpt_reversePresetMode') || 'detail';
   state.posePresetPrompt = localStorage.getItem('gpt_posePresetPrompt') || '';
-  syncReversePresetBtns();
-  // 收藏类数组同理: 必须是数组, 且元素类型要对(否则 includes/indexOf 之类的比较会莫名失效)
+  // 收藏类数组同理: 必须是数组, 且元素类型要对(否则 includes/indexOf 比较会莫名失效)
   state.favPrompts = parseArray('gpt_favPrompts').filter(function (x) { return typeof x === 'string'; });
   state.favHistory = parseArray('gpt_favHistory').filter(function (x) { return typeof x === 'number' || typeof x === 'string'; });
   state.favPromptHistory = parseArray('gpt_favPromptHistory').filter(function (x) { return typeof x === 'string'; });
 
-  var baseUrlEl = document.getElementById('baseUrlInput');
-  var apiKeyEl = document.getElementById('apiKeyInput');
-  var seedEl = document.getElementById('seedInput');
-  var negEl = document.getElementById('negPromptInput');
-  if (baseUrlEl) baseUrlEl.value = state.baseUrl;
-  if (apiKeyEl) apiKeyEl.value = state.apiKey;
-  if (seedEl) seedEl.value = state.seed;
-  if (negEl) negEl.value = state.negativePrompt;
-  // 高级参数
-  state.background = pickEnum(localStorage.getItem('gpt_background') || 'auto', ENUM_BG, 'auto');
-  state.moderation = pickEnum(localStorage.getItem('gpt_moderation') || 'auto', ENUM_MOD, 'auto');
-  state.inputFidelity = pickEnum(localStorage.getItem('gpt_inputFidelity') || 'auto', ENUM_FID, 'auto');
-  // 压缩率必须是 0~100 的整数串, 非法值一律清空(不传该参数)
-  const _compRaw = localStorage.getItem('gpt_outputCompression') || '';
-  const _compN = parseInt(_compRaw, 10);
-  state.outputCompression = (_compRaw !== '' && !isNaN(_compN)) ? String(Math.max(0, Math.min(100, _compN))) : '';
-  state.userIdentifier = localStorage.getItem('gpt_userIdentifier') || '';
-  var compEl = document.getElementById('compressionInput');
-  var uidEl = document.getElementById('userIdentifierInput');
-  if (compEl) compEl.value = state.outputCompression;
-  if (uidEl) uidEl.value = state.userIdentifier;
-  syncCustomSelect('csModel', 'model', state.model);
-  syncCustomSelect('csApiMode', 'apiMode', state.apiMode);
-  updateUrlPreview();
-  // 输出目录 (从 NativeBridge prefs 读)
-  state.outputDir = getOutputDir();
-  var outEl = document.getElementById('outputDirInput');
-  if (outEl) outEl.value = state.outputDir;
-  // 参数策略
-  // 兼容旧版全局键: 一次性迁移到当前 profile
+  // 参数策略: 兼容旧版全局键, 一次性迁移到当前 profile
   try {
     const legacyPolicy = localStorage.getItem('gpt_requestPolicy');
     if (legacyPolicy != null) {
@@ -1528,63 +1512,7 @@ function loadSettings() {
       saveProfiles();
     }
   } catch (e) {}
-  document.querySelectorAll('.req-policy-btn').forEach(function(b) {
-    b.classList.toggle('active', b.dataset.val === state.requestPolicy);
-  });
-
-  document.querySelectorAll('.size-btn').forEach(function(btn) {
-    btn.classList.toggle('active', btn.dataset.size === state.size);
-  });
-  syncSizeInput(state.size);
-  document.querySelectorAll('#qualityGroup .pill').forEach(function(p) {
-    p.classList.toggle('active', p.dataset.val === state.quality);
-  });
-  document.querySelectorAll('#formatGroup .pill').forEach(function(p) {
-    p.classList.toggle('active', p.dataset.val === state.format);
-  });
-  document.querySelectorAll('#nGroup .pill').forEach(function(p) {
-    p.classList.toggle('active', p.dataset.val === String(state.n));
-  });
-  document.querySelectorAll('#styleGroup .pill').forEach(function(p) {
-    p.classList.toggle('active', p.dataset.val === state.style);
-  });
-  document.querySelectorAll('#bgGroup .pill').forEach(function(p) {
-    p.classList.toggle('active', p.dataset.val === state.background);
-  });
-  document.querySelectorAll('#modGroup .pill').forEach(function(p) {
-    p.classList.toggle('active', p.dataset.val === state.moderation);
-  });
-  document.querySelectorAll('#fidGroup .pill').forEach(function(p) {
-    p.classList.toggle('active', p.dataset.val === state.inputFidelity);
-  });
-
-  // 工作区
-  try {
-    var ws = JSON.parse(localStorage.getItem('gpt_workspaces') || 'null');
-    // 必须过滤畸形条目: 下面 .some(w => w.id) 遇到 null/非对象会直接 TypeError,
-    // 异常逃出 DOMContentLoaded → 白屏
-    if (Array.isArray(ws)) {
-      var cleanWs = ws.filter(function (w) { return w && typeof w === 'object' && typeof w.id === 'string' && w.id; })
-        .map(function (w) { return { id: w.id, name: typeof w.name === 'string' && w.name ? w.name : '工作区', snapshot: (w.snapshot && typeof w.snapshot === 'object') ? w.snapshot : null }; });
-      if (cleanWs.length) state.workspaces = cleanWs;
-    }
-  } catch { /* 忽略 */ }
-  state.activeWorkspaceId = localStorage.getItem('gpt_activeWorkspace') || 'w0';
-  if (!state.workspaces.some(function(w) { return w.id === state.activeWorkspaceId; })) {
-    // 双保险: 即使 workspaces 被意外清空也不让这里抛错
-    state.activeWorkspaceId = state.workspaces.length ? state.workspaces[0].id : (state.workspaces.push({id:'w0',name:'默认'}), 'w0');
-  }
-
-  renderCustomSizes();
-  renderPresets();
-  renderPromptHistory();
-  renderProfileList();
-  renderLlmConfig();
-  renderAiPreset();
-  renderWsBar();
-  // 调式服务器开关状态 + 访问地址
-  restoreVideoParams();
-  // 兼容旧版: 曾用全局 gpt_videoEndpoint; 首次迁移到当前 profile 后删除全局键
+  // 视频端点: 同样的旧全局键迁移
   try {
     const legacyVep = localStorage.getItem('gpt_videoEndpoint');
     if (legacyVep != null) {
@@ -1593,22 +1521,27 @@ function loadSettings() {
       saveProfiles();
     }
   } catch (e) {}
-  const vepEl = document.getElementById('videoEndpointInput');
-  if (vepEl) vepEl.value = state.videoEndpoint;
-  // 模型选择是核心操作, 但它位于「参数设置」折叠区内(.param-grid 默认 display:none)。
-  // 冷启动时若不主动展开, 用户根本看不到当前用的是什么模型 → 默认展开。
-  const ip0 = document.getElementById('imageParams');
-  if (ip0 && !localStorage.getItem('gpt_paramsCollapsed')) ip0.classList.add('open');
-  const ph0 = document.querySelector('.param-header');
-  if (ph0 && ip0 && ip0.classList.contains('open')) ph0.classList.add('open');
-    // 历史瘦身(一次性): 旧记录可能把整张图的 b64 存在 localStorage 里, 已落盘的直接删 b64
+
+  // 工作区: 必须过滤畸形条目, 否则下面 .some(w => w.id) 遇到 null 会 TypeError → 白屏
+  try {
+    var ws = JSON.parse(localStorage.getItem('gpt_workspaces') || 'null');
+    if (Array.isArray(ws)) {
+      var cleanWs = ws.filter(function (w) { return w && typeof w === 'object' && typeof w.id === 'string' && w.id; })
+        .map(function (w) { return { id: w.id, name: typeof w.name === 'string' && w.name ? w.name : '工作区', snapshot: (w.snapshot && typeof w.snapshot === 'object') ? w.snapshot : null }; });
+      if (cleanWs.length) state.workspaces = cleanWs;
+    }
+  } catch { /* 忽略 */ }
+  state.activeWorkspaceId = localStorage.getItem('gpt_activeWorkspace') || 'w0';
+  if (!state.workspaces.some(function(w) { return w.id === state.activeWorkspaceId; })) {
+    state.activeWorkspaceId = state.workspaces.length ? state.workspaces[0].id : (state.workspaces.push({id:'w0',name:'默认'}), 'w0');
+  }
+
+  // 历史瘦身(一次性): 旧记录可能把整张图的 b64 存在 localStorage 里, 已落盘的直接删 b64,
   // 否则几条历史就能把 5MB 配额塞满, 之后所有保存都会静默失败
   try {
     const raw = localStorage.getItem('gpt_history');
     if (raw && raw.length > 400 * 1024 && /"b64"/.test(raw)) {
       const hist = JSON.parse(raw);
-      // 必须是数组: 存成对象时 forEach 抛错 → 被 catch 吞掉 → 瘦身静默失败,
-      // 历史继续膨胀直到配额耗尽(之后所有保存都失败, 但用户看不到任何错误)
       if (!Array.isArray(hist)) throw new Error('gpt_history 不是数组');
       let changed = false;
       hist.forEach(function (h) { if (h && h.savedPath && h.b64) { delete h.b64; changed = true; } });
@@ -1619,8 +1552,7 @@ function loadSettings() {
     }
   } catch (e) { jsLog('W', 'History', '历史瘦身失败: ' + e.message); }
 
-  restoreHistoryMode();
-  // 清理历史遗留的失效收藏(收藏的图/焚决已不存在时会一直占存储并在 UI 上显示空白收藏)
+  // 清理历史遗留的失效收藏(收藏的图已不存在时会一直占存储并在 UI 上显示空白收藏)
   try {
     const h = getHistory();
     const tsSet = new Set(h.map(function (x) { return x.timestamp; }));
@@ -1628,11 +1560,78 @@ function loadSettings() {
     state.favHistory = state.favHistory.filter(function (t) { return tsSet.has(t); });
     if (state.favHistory.length !== before) safeSetItem('gpt_favHistory', JSON.stringify(state.favHistory));
   } catch (e) {}
-  // 恢复上次的任务类型(图像/视频): 不恢复的话重启后永远回到图像, 而视频参数却还是上次的
+
+  // 输出目录 (从 NativeBridge prefs 读)
+  state.outputDir = getOutputDir();
+  // 上次的任务类型(图像/视频): 不恢复的话重启后永远回到图像, 而视频参数却还是上次的
   const savedTaskType = localStorage.getItem('gpt_taskType');
-  if (savedTaskType === 'video' || savedTaskType === 'image') {
-    try { setTaskType(savedTaskType, false); } catch (e) {}
-  }
+  if (savedTaskType === 'video' || savedTaskType === 'image') state.taskType = savedTaskType;
+}
+
+/**
+ * 渲染层: 把 state 反映到 DOM(输入框回填 / pill 高亮 / 各区块渲染 / 状态徽标)。
+ * 不读 localStorage —— 数据必须已经由 loadPersistedSettings() 准备好。
+ */
+function renderSettingsUI() {
+  const setVal = function (id, v) {
+    const el = document.getElementById(id);
+    if (el) el.value = v == null ? '' : v;
+  };
+  setVal('baseUrlInput', state.baseUrl);
+  setVal('apiKeyInput', state.apiKey);
+  setVal('seedInput', state.seed);
+  setVal('negPromptInput', state.negativePrompt);
+  setVal('compressionInput', state.outputCompression);
+  setVal('userIdentifierInput', state.userIdentifier);
+  setVal('outputDirInput', state.outputDir);
+  setVal('videoEndpointInput', state.videoEndpoint);
+
+  syncReversePresetBtns();
+  syncCustomSelect('csModel', 'model', state.model);
+  syncCustomSelect('csApiMode', 'apiMode', state.apiMode);
+  updateUrlPreview();
+
+  // 参数策略 / 尺寸 / 各 pill 组高亮
+  document.querySelectorAll('.req-policy-btn').forEach(function (b) {
+    b.classList.toggle('active', b.dataset.val === state.requestPolicy);
+  });
+  document.querySelectorAll('.size-btn').forEach(function (btn) {
+    btn.classList.toggle('active', btn.dataset.size === state.size);
+  });
+  syncSizeInput(state.size);
+  [
+    ['#qualityGroup .pill', state.quality],
+    ['#formatGroup .pill', state.format],
+    ['#nGroup .pill', String(state.n)],
+    ['#styleGroup .pill', state.style],
+    ['#bgGroup .pill', state.background],
+    ['#modGroup .pill', state.moderation],
+    ['#fidGroup .pill', state.inputFidelity],
+  ].forEach(function (pair) {
+    document.querySelectorAll(pair[0]).forEach(function (p) {
+      p.classList.toggle('active', p.dataset.val === pair[1]);
+    });
+  });
+
+  renderCustomSizes();
+  renderPresets();
+  renderPromptHistory();
+  renderProfileList();
+  renderLlmConfig();
+  renderAiPreset();
+  renderWsBar();
+  restoreVideoParams();   // 视频参数 pill 高亮(数据部分在 state.video)
+
+  // 模型选择位于「参数设置」折叠区内, 冷启动若不展开用户看不到当前模型 → 默认展开
+  const ip0 = document.getElementById('imageParams');
+  if (ip0 && !localStorage.getItem('gpt_paramsCollapsed')) ip0.classList.add('open');
+  const ph0 = document.querySelector('.param-header');
+  if (ph0 && ip0 && ip0.classList.contains('open')) ph0.classList.add('open');
+
+  restoreHistoryMode();
+  // 任务类型最终生效(它会按分类回落模型并重绘模型菜单, 所以放在最后)
+  try { setTaskType(state.taskType, false); } catch (e) {}
+
   var dbg = document.getElementById('debugServerToggle');
   if (dbg && hasNativeBridge() && NativeBridge.isDebugServerRunning) {
     dbg.checked = !!NativeBridge.isDebugServerRunning();
@@ -1647,6 +1646,12 @@ function loadSettings() {
     surl.textContent = NativeBridge.getDebugServerUrl();
   }
   checkPermStatus();
+}
+
+/** 对外入口: 先读数据(含迁移/清理), 再统一渲染。顺序不能颠倒。 */
+function loadSettings() {
+  loadPersistedSettings();
+  renderSettingsUI();
 }
 
 // 返回 app(从系统设置回来)时刷新权限状态
