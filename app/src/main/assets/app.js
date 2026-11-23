@@ -4829,8 +4829,10 @@ function renderRefHistory() {
   const rh = parseArray('gpt_refHistory').filter(function (x) { return x && typeof x === 'object' && typeof x.savedPath === 'string'; });
   if (count) count.textContent = rh.length + ' 张';
   grid.innerHTML = '';
-  // 限 20 张, 走统一懒加载(避免 20 张大图同时解码)
-  rh.slice(0, 20).forEach((item, i) => {
+  // 显示全部(存储上限 MAX_REF_HIST=60): 原来限 20 张是懒加载上线前的保护, 现在有
+  // IntersectionObserver 懒加载 + 并发上限 3 + 缩略图缓存, 全部渲染也不会同时解码。
+  // 只显示前 20 条会让后 40 条用户既看不到也用不上/删不掉, 而计数却显示"60 张"自相矛盾。
+  rh.forEach((item, i) => {
     const div = document.createElement('div');
     div.className = 'ref-history-item';
     const path = item && item.savedPath;
