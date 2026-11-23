@@ -552,6 +552,97 @@ const batchGridFileNameInjection = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 19. 生成流程端到端: 请求 → 渲染 → 落盘 → 入库 ----------
+// 之前只有碎片用例(逐张入库、变体参数), 缺一条把整条链路串起来的断言
+const e2eGenerateSuccess = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    window.__calls = [];
+    window.__saved = [];
+    // 覆盖落盘桥, 记录调用
+    var origSave = window.NativeBridge.saveToPrivateDirAsync;
+    window.NativeBridge.saveToPrivateDirAsync = function(id, b64, name){
+      window.__saved.push(name);
+      return origSave.apply(this, arguments);
+    };
+    state.size = '512x512'; state.quality = 'high'; state.format = 'png'; state.n = 1;
+    document.getElementById('promptInput').value = '一只橘猫';
+    await generate();
+    await new Promise(function(r){ setTimeout(r, 800); });
+    var hist = JSON.parse(localStorage.getItem('gpt_history') || '[]');
+    var item = hist[0] || {};
+    return JSON.stringify({
+      callCount: window.__calls.length,
+      reqBody: window.__calls[0] ? window.__calls[0].body : null,
+      reqUrl: window.__calls[0] ? window.__calls[0].url : null,
+      resultDomCount: document.querySelectorAll('#resultGrid .result-item').length,
+      resultImages: _resultImages.length,
+      savedNames: window.__saved,
+      histCount: hist.length,
+      histItem: {
+        prompt: item.prompt, mime: item.mime, model: item.model, size: item.size,
+        format: item.format, savedPath: item.savedPath, isEdit: item.isEdit,
+        hasB64: !!item.b64
+      }
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.callCount, 1, '应只发 1 次请求');
+  assert.equal(x.reqUrl.endsWith('/responses'), true, '应用 Responses 端点');
+  assert.equal(x.reqBody.model, MODEL_IMG, '请求体应带模型');
+  assert.equal(x.reqBody.tools[0].size, '512x512', '请求体应带尺寸');
+  assert.equal(x.reqBody.tools[0].quality, 'high', '请求体应带质量');
+  assert.equal(x.reqBody.input[0].text, '一只橘猫', '请求体应带提示词');
+  assert.equal(x.resultDomCount, 1, '结果区应有 1 张卡片');
+  assert.equal(x.resultImages, 1, '_resultImages 应有 1 项');
+  assert.equal(x.savedNames.length, 1, '应调用 1 次落盘');
+  assert.equal(x.histCount, 1, '历史应有 1 条');
+  assert.equal(x.histItem.prompt, '一只橘猫', '历史应记录提示词');
+  assert.equal(x.histItem.mime, 'image/png', '历史应记录真实 mime');
+  assert.equal(x.histItem.model, MODEL_IMG, '历史应记录模型');
+  assert.equal(x.histItem.size, '512x512', '历史应记录尺寸');
+  assert.equal(x.histItem.savedPath, '/files/x.png', '历史应记录落盘路径');
+  assert.ok(!x.histItem.hasB64, '已落盘的记录不应再存 base64(省配额)');
+  page.assertNoPageErrors();
+};
+
+// ---------- 20. 生成失败: 不入库 + 给出可操作提示 ----------
+const e2eGenerateFailure = async (page) => {
+  const mock = buildMock({
+    handlers: {
+      httpRequest: `reply(id, { status: 401, headers: {}, body: JSON.stringify({ error: { message: 'invalid_api_key' } }) });`,
+    },
+  });
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    localStorage.setItem('gpt_history', '[]');
+    state.n = 1;
+    document.getElementById('promptInput').value = '会失败';
+    var toasts = [];
+    var origToast = window.showToast;
+    window.showToast = function(m){ toasts.push(String(m)); };
+    await generate();
+    await new Promise(function(r){ setTimeout(r, 500); });
+    window.showToast = origToast;
+    var hist = JSON.parse(localStorage.getItem('gpt_history') || '[]');
+    var statusText = document.getElementById('taskStatusBody').textContent;
+    return JSON.stringify({
+      histCount: hist.length,
+      resultDomCount: document.querySelectorAll('#resultGrid .result-item').length,
+      toasts: toasts,
+      statusText: statusText
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.histCount, 0, '失败不应写入历史');
+  assert.equal(x.resultDomCount, 0, '失败不应渲染结果');
+  const all = x.toasts.join(' ') + ' ' + x.statusText;
+  assert.match(all, /API Key/, '提示应指向 API Key 问题(而不是只贴 invalid_api_key)');
+  assert.match(all, /设置页/, '提示应告诉用户下一步动作');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
@@ -596,6 +687,17 @@ const CASES = [
   ['渲染层幂等且回填所有输入', renderLayerIdempotent],
   ['全渲染路径注入扫描', xssAllRenderPaths],
   ['批处理文件名注入防护', batchGridFileNameInjection],
+  ['端到端: 生成成功链路', e2eGenerateSuccess, {
+    mock: buildMock({ handlers: {
+      // 直接写语句体: 包一层 IIFE 会让 arguments 变成内层的空列表
+      httpRequest: `window.__calls = window.__calls || []; window.__calls.push({ url: arguments[1], body: JSON.parse(arguments[4] || '{}') }); reply(id, { status: 200, headers: {}, body: JSON.stringify({ output: [{ type: 'image_generation_call', result: 'QUJD' }] }) });`,
+    } }),
+  }],
+  ['端到端: 生成失败链路', e2eGenerateFailure, {
+    mock: buildMock({ handlers: {
+      httpRequest: `reply(id, { status: 401, headers: {}, body: JSON.stringify({ error: { message: 'invalid_api_key' } }) });`,
+    } }),
+  }],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },

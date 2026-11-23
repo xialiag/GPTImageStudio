@@ -72,8 +72,10 @@ function buildMock(o = {}) {
   };
   const bodies = { ...defaults, ...(o.handlers || {}) };
 
+  // 用 arguments 转发: 自定义 handler 里既能用 id, 也能用 arguments[1..] 拿到
+  // url/method/headers/body 等真实入参(端到端用例需要断言请求体)
   const bridgeMethods = Object.entries(bodies)
-    .map(([name, body]) => `    ${name}(id) { ${body} },`)
+    .map(([name, body]) => `    ${name}() { const id = arguments[0]; ${body} },`)
     .join('\n');
 
   return `(function(){
