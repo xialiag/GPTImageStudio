@@ -373,6 +373,7 @@
     renderProgress(0, BM.files.length);
     const total = BM.files.length;
     let failed = 0;
+    let succeeded = 0;   // 直接计数, 不用 index - failed 推算(cancel 时 index 会被跳过导致算错)
     let cancelled = false;
     try {
       while (BM.index < total) {
@@ -388,6 +389,7 @@
             restoreRefImage(prevRefs);
           }
           BM.results[f.id] = imgs;
+          succeeded++;
           renderGrid();
           renderFooter();
         } catch (e) {
@@ -402,8 +404,9 @@
       BM.running = false;
       hideProgress();
     }
-    const ok = BM.index - failed;
+    const ok = succeeded;
     if (!cancelled) showToast('批处理完成 · ' + ok + '/' + total + ' 成功');
+    else showToast('批处理已中断 · 已完成 ' + ok + '/' + total, 'warn');
     return { total: total, ok: ok, failed: failed, cancelled: cancelled };
   }
 
