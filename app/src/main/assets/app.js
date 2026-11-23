@@ -65,6 +65,11 @@ const state = {
   manageMode: false,
   // 历史对比基准图 (A)
   historyCompareA: null,
+  // 参考图历史: 批量管理模式与已选 savedPath
+  refHistManage: false,
+  refHistSel: [],
+  // 历史按模型筛选('' = 全部)
+  historyModelFilter: '',
   // 图像模型列表 (动态从 API 拉取)
   imageModels: [],
   // 视频模型列表 (动态从 API 拉取, 按 taskType 分流)
@@ -2416,6 +2421,36 @@ function setRequestPolicy(val) {
 }
 
 // ===== 历史搜索/筛选 =====
+/** 从当前历史记录里提取用过的模型, 渲染成可点的 chip(只有一个模型时不显示) */
+function renderHistoryModelFilter(history) {
+  const host = document.getElementById('historyFilterGroup');
+  if (!host) return;
+  host.querySelectorAll('.hmf-chip').forEach(function (n) { n.remove(); });
+  const models = Array.from(new Set((history || []).map(function (h) { return h.model; }).filter(Boolean)));
+  if (models.length <= 1) {
+    // 只有一个模型时筛选没意义; 顺手把残留的筛选值清掉, 免得看起来"少了记录"
+    if (state.historyModelFilter) state.historyModelFilter = '';
+    return;
+  }
+  if (state.historyModelFilter && models.indexOf(state.historyModelFilter) < 0) state.historyModelFilter = '';
+  const mk = function (label, val) {
+    const b = document.createElement('button');
+    b.className = 'history-filter-btn hmf-chip' + (state.historyModelFilter === val ? ' active' : '');
+    b.textContent = label;
+    b.title = val || '不按模型筛选';
+    b.onclick = function () { setHistoryModel(val); };
+    host.appendChild(b);
+  };
+  mk('模型: 全部', '');
+  // 直接用完整模型名(它们本来就很短); modelShortName 需要家族对象, 这里没有
+  models.slice(0, 6).forEach(function (m) { mk(m, m); });
+}
+
+function setHistoryModel(m) {
+  state.historyModelFilter = m || '';
+  loadHistory();
+}
+
 function setHistoryMode(mode) {
   state.historyModeFilter = mode;
   safeSetItem('gpt_historyMode', mode);   // 记住筛选, 切页/重启后不重置
@@ -2706,11 +2741,21 @@ function renderRefList() {
   const area = document.querySelector('.ref-image-area');
   if (!list) return;
   list.innerHTML = '';
+  const isVideoMode = state.taskType === 'video';
+  const n = state.references.length;
   state.references.forEach((r, i) => {
     const div = document.createElement('div');
     div.className = 'ref-item';
-    div.innerHTML = '<img alt="参考图">'
-      + '<button class="ref-remove" onclick="removeRefImage(' + i + ')" aria-label="移除参考图">✕</button>';
+    // 图生视频: 前两张有明确语义(首帧/尾帧), 标出来否则用户不知道顺序意味着什么
+    const roleBadge = (isVideoMode && i === 0) ? '<span class="ref-role">首帧</span>'
+      : (isVideoMode && i === 1) ? '<span class="ref-role">尾帧</span>' : '';
+    // 重排序: 多张时给左右移动按钮(首/尾只显示可用的那一侧)
+    const moveHtml = (n > 1)
+      ? ((i > 0 ? '<button class="ref-move ref-move-l" onclick="event.stopPropagation();moveRefImage(' + i + ',-1)" aria-label="前移">‹</button>' : '')
+        + (i < n - 1 ? '<button class="ref-move ref-move-r" onclick="event.stopPropagation();moveRefImage(' + i + ',1)" aria-label="后移">›</button>' : ''))
+      : '';
+    div.innerHTML = '<img alt="参考图">' + roleBadge + moveHtml
+      + '<button class="ref-remove" onclick="event.stopPropagation();removeRefImage(' + i + ')" aria-label="移除参考图">✕</button>';
     list.appendChild(div);
     const im = div.querySelector('img');
     // 用缩略图填充(原图 base64 会让 DOM 常驻十几 MB, 且每次重渲染都重新解码)
@@ -2722,6 +2767,26 @@ function renderRefList() {
   // 反推工具需要有图才有意义: 无参考图时收起, 避免首屏被 4 个大按钮占满
   const tools = document.getElementById('refTools');
   if (tools) tools.classList.toggle('hidden', state.references.length === 0);
+}
+
+/**
+ * 参考图重排序。图生视频里第 1/2 张分别是首帧/尾帧, 顺序有实际意义;
+ * 图生图的首张也会被当作主参考图, 所以顺序同样重要。
+ */
+function moveRefImage(i, dir) {
+  const arr = state.references;
+  const j = i + dir;
+  if (j < 0 || j >= arr.length) return;
+  const tmp = arr[i];
+  arr[i] = arr[j];
+  arr[j] = tmp;
+  // 第 1 张变了 → 这三个"主参考"字段要跟着走
+  state.refImageB64 = arr.length ? arr[0].b64 : null;
+  state.refImageName = arr.length ? arr[0].name : null;
+  // 蒙版是画板针对原来那张首图画的, 顺序变了必然不再对应
+  state.maskB64 = null;
+  renderRefList();
+  if (typeof vibrate === 'function') vibrate(15);
 }
 
 // 剪切板粘贴图片作参考图 (Ctrl+V / 长按粘贴)
@@ -4787,11 +4852,13 @@ function loadHistory() {
   const count = document.getElementById('historyCount');
 
   // 搜索 + 模式筛选 (修复: 之前设置了 state 但未生效)
+  renderHistoryModelFilter(history);
   let filtered = history;
   if (state.historyFilter) {
     const q = state.historyFilter.toLowerCase();
     filtered = filtered.filter(h => (h.prompt || '').toLowerCase().includes(q));
   }
+  if (state.historyModelFilter) filtered = filtered.filter(h => (h.model || '') === state.historyModelFilter);
   if (state.historyModeFilter === 'gen') filtered = filtered.filter(h => !h.isEdit && h.kind !== 'video');
   else if (state.historyModeFilter === 'edit') filtered = filtered.filter(h => h.isEdit && h.kind !== 'video');
   else if (state.historyModeFilter === 'video') filtered = filtered.filter(h => h.kind === 'video');
@@ -4831,11 +4898,22 @@ function loadHistory() {
     // 视频: 有落盘路径优先读本地(防外链过期), 无则用 url; 图片走现有 b64/url
     // 优先走落盘文件懒加载: item.b64 是整张图的 base64, 直接内联进 innerHTML 会让
     // 120 张图在同一帧全部解码常驻(卡顿 + OOM 闪退)
-    let src = (item.savedPath && !isVideo) ? '' : (item.b64 ? (`data:${item.mime || ('image/' + (item.format || 'png'))};base64,${item.b64}`) : (isVideo && item.savedPath ? '' : item.url));
+    let src;
+    if (isVideo) {
+      // 视频必须用落盘的本地文件(外链会过期); 原来有 savedPath 时被置空 → <video src="">
+      // 历史里的视频根本播不了。WebView 已开 allowFileAccess, file:// 可以直接加载。
+      src = item.savedPath ? ('file://' + item.savedPath) : (item.url || '');
+    } else if (item.b64) {
+      src = 'data:' + (item.mime || ('image/' + (item.format || 'png'))) + ';base64,' + item.b64;
+    } else if (item.savedPath) {
+      src = '';          // 图片走懒加载(省内存)
+    } else {
+      src = item.url || '';
+    }
     // 有落盘路径但无 base64(省内存): 从磁盘读(参考 Image Studio, 历史不存大图)
     let pendingRead = false;
-    if (!src && item.savedPath && hasNativeBridge() && NativeBridge.readSavedFileAsync) {
-      pendingRead = true;
+    if (!src && !isVideo && item.savedPath && hasNativeBridge() && NativeBridge.readSavedFileAsync) {
+      pendingRead = true;   // 只对图片: 视频不走"读成 dataURL"这条路
     }
     if (!src && !pendingRead) return;
 
@@ -4858,6 +4936,16 @@ function loadHistory() {
       <button class="hi-fav ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();toggleFavHistory(${favKey})" title="收藏">${favIcon}</button>
       <button class="hi-reuse" onclick="event.stopPropagation();reuseHistoryItem(${item.timestamp})" title="填入提示词/参考图/参数到生成页">填入</button>
       <button class="hi-del" onclick="event.stopPropagation();confirmDeleteHistory(${item.timestamp})">✕</button>`;
+    // 视频封面: 没 poster 时 <video> 显示纯黑, 用户以为生成失败
+    if (isVideo && src) {
+      const _vd = div.querySelector('video');
+      makeVideoPoster(src, function (poster) {
+        if (poster && _vd && _vd.isConnected) {
+          _vd.poster = poster;
+          _vd.setAttribute('preload', 'none');   // 有封面后不必预取, 用户点播放再加载
+        }
+      });
+    }
     // 触屏没有 Shift 键: 用长按(600ms)进入"A/B 左右对比", 单击仍是预览。
     // 原实现只认 e.shiftKey → 手机上该功能完全不可用。
     let _lpTimer = null, _lpFired = false;
@@ -4907,6 +4995,45 @@ function loadHistory() {
     }
   });
   renderRefHistory();
+}
+
+// 视频封面缓存: 历史里的 <video> 只有 preload=metadata, 不设 poster 时显示黑块
+const _videoPosterCache = new Map();
+
+/** 从视频头部截一帧做封面(失败返回 null, 保持黑块但不报错) */
+function makeVideoPoster(url, cb) {
+  if (!url) { cb(null); return; }
+  if (_videoPosterCache.has(url)) { cb(_videoPosterCache.get(url)); return; }
+  const v = document.createElement('video');
+  v.preload = 'auto';
+  v.muted = true;
+  v.playsInline = true;
+  let done = false;
+  const finish = function (data) {
+    if (done) return;
+    done = true;
+    try { _videoPosterCache.set(url, data); } catch (e) {}
+    if (_videoPosterCache.size > 40) _videoPosterCache.delete(_videoPosterCache.keys().next().value);
+    cb(data);
+  };
+  v.onloadeddata = function () { try { v.currentTime = 0.1; } catch (e) { finish(null); } };
+  v.onseeked = function () {
+    try {
+      const w = 320;
+      const vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+      const h = Math.max(1, Math.round(w * vh / vw));
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(v, 0, 0, w, h);
+      finish(c.toDataURL('image/jpeg', 0.82));
+    } catch (e) { finish(null); }
+  };
+  v.onerror = function () { finish(null); };
+  // 兜底: 解码卡住(编码不支持/文件损坏)时不要把回调永久挂住
+  setTimeout(function () { finish(null); }, 4000);
+  v.src = url;
 }
 
 // 图片懒加载器: 进入视口 + 全局并发 <=3 才发桥调用
@@ -4991,26 +5118,32 @@ function renderRefHistory() {
   // 显示全部(存储上限 MAX_REF_HIST=60): 原来限 20 张是懒加载上线前的保护, 现在有
   // IntersectionObserver 懒加载 + 并发上限 3 + 缩略图缓存, 全部渲染也不会同时解码。
   // 只显示前 20 条会让后 40 条用户既看不到也用不上/删不掉, 而计数却显示"60 张"自相矛盾。
+  const manage = !!state.refHistManage;
+  const selSet = new Set(state.refHistSel);
   rh.forEach((item, i) => {
     const div = document.createElement('div');
-    div.className = 'ref-history-item';
     const path = item && item.savedPath;
+    const isSel = manage && selSet.has(path);
+    div.className = 'ref-history-item' + (manage ? ' manage' : '') + (isSel ? ' selected' : '');
+    // 管理态: 整卡点击切换选中(用 savedPath 作标识 —— 索引会随删除变化)
+    if (manage) {
+      div.onclick = function () { toggleSelectRefHist(path); };
+    }
+    const checkHtml = manage ? ('<span class="ref-check">' + (isSel ? '✓' : '') + '</span>') : '';
+    const delHtml = manage ? '' : ('<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>');
     const paint = function(src) {
       if (!div.isConnected) return;
       if (!src) {
-        div.innerHTML = '<div class="ref-history-placeholder">无图</div>'
-          + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
+        div.innerHTML = '<div class="ref-history-placeholder">无图</div>' + checkHtml + delHtml;
         return;
       }
-      // 先缩略再进 DOM: 原图 dataURL 有数 MB, 20 张会占几十 MB
+      // 先缩略再进 DOM: 原图 dataURL 有数 MB, 全部渲染会占几十 MB
       makeRefThumb(src, 'image/png', function (thumb) {
         if (!div.isConnected) return;
-        div.innerHTML = '<img src="' + escapeHtml(thumb) + '" alt="参考图">'
-          + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
+        div.innerHTML = '<img src="' + escapeHtml(thumb) + '" alt="参考图">' + checkHtml + delHtml;
       });
     };
-    div.innerHTML = '<div class="ref-history-placeholder">加载中…</div>'
-      + '<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>';
+    div.innerHTML = '<div class="ref-history-placeholder">加载中…</div>' + checkHtml + delHtml;
     grid.appendChild(div);
     if (!path) { paint(''); return; }
     if (hasNativeBridge() && NativeBridge.readSavedFileAsync) {
@@ -5018,6 +5151,68 @@ function renderRefHistory() {
     } else {
       paint('');
     }
+  });
+  renderRefHistBar();
+}
+
+/** 批量管理: 进入/退出、勾选、全选、批量删除 */
+function renderRefHistBar() {
+  const bar = document.getElementById('refHistBar');
+  const btn = document.getElementById('refHistManageBtn');
+  const info = document.getElementById('refHistSelInfo');
+  const selAll = document.getElementById('refHistSelAll');
+  const delSel = document.getElementById('refHistDelSel');
+  const manage = !!state.refHistManage;
+  if (bar) bar.classList.toggle('hidden', !manage);
+  if (btn) btn.textContent = manage ? '完成' : '管理';
+  if (!manage) return;
+  const total = parseArray('gpt_refHistory').filter(function (x) { return x && typeof x === 'object' && typeof x.savedPath === 'string'; }).length;
+  const n = state.refHistSel.length;
+  if (info) info.textContent = '已选 ' + n + ' / ' + total + ' 张';
+  if (selAll) selAll.textContent = (n > 0 && n >= total) ? '取消全选' : '全选';
+  if (delSel) delSel.disabled = n === 0;
+}
+
+function toggleRefHistManage() {
+  state.refHistManage = !state.refHistManage;
+  state.refHistSel = [];
+  renderRefHistory();
+}
+
+function toggleSelectRefHist(path) {
+  if (!path) return;
+  const idx = state.refHistSel.indexOf(path);
+  if (idx >= 0) state.refHistSel.splice(idx, 1);
+  else state.refHistSel.push(path);
+  renderRefHistory();
+}
+
+function toggleSelectAllRefHist() {
+  const all = parseArray('gpt_refHistory')
+    .filter(function (x) { return x && typeof x === 'object' && typeof x.savedPath === 'string'; })
+    .map(function (x) { return x.savedPath; });
+  state.refHistSel = (state.refHistSel.length >= all.length) ? [] : all;
+  renderRefHistory();
+}
+
+function deleteSelectedRefHistory() {
+  const n = state.refHistSel.length;
+  if (!n) return;
+  showConfirmDialog('删除参考图', '确定删除选中的 ' + n + ' 张参考图？此操作不可撤销。', () => {
+    const set = new Set(state.refHistSel);
+    const rh = parseArray('gpt_refHistory');
+    rh.forEach(function (item) {
+      if (!item || !set.has(item.savedPath)) return;
+      if (item.savedPath && hasNativeBridge() && NativeBridge.deleteSavedFile) {
+        try { NativeBridge.deleteSavedFile(item.savedPath); } catch (e) {}
+        invalidateFileCache(item.savedPath);
+      }
+    });
+    const kept = rh.filter(function (item) { return !item || !set.has(item.savedPath); });
+    safeSetItem('gpt_refHistory', JSON.stringify(kept));
+    state.refHistSel = [];
+    renderRefHistory();
+    showToast('已删除 ' + n + ' 张参考图');
   });
 }
 

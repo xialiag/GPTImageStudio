@@ -334,7 +334,7 @@
         </div>
         <!-- 筛选 + 工具栏 -->
         <div class="history-toolbar">
-          <div class="history-filter-group">
+          <div class="history-filter-group" id="historyFilterGroup">
             <button class="history-filter-btn active" data-mode="all" onclick="setHistoryMode('all')">全部</button>
             <button class="history-filter-btn" data-mode="gen" onclick="setHistoryMode('gen')">生成</button>
             <button class="history-filter-btn" data-mode="edit" onclick="setHistoryMode('edit')">编辑</button>
@@ -371,12 +371,18 @@
         <div class="history-toolbar">
           <span class="label" style="margin:0">参考图历史</span>
           <div style="display:flex;gap:4px">
+            <button class="btn-sm" id="refHistManageBtn" onclick="toggleRefHistManage()">管理</button>
             <button class="btn-sm" onclick="clearRefHistory()" style="color:var(--error)">清空</button>
             <button class="btn-sm" onclick="switchTab('history')">返回</button>
           </div>
         </div>
         <span class="input-hint">上传过的参考图记录于此，不自动删除；可作「完善提示词 / 原图对比」的原图</span>
         <div class="ref-history-grid" id="refHistoryGrid"></div>
+        <div class="ref-hist-bar hidden" id="refHistBar">
+          <button class="btn-sm" onclick="toggleSelectAllRefHist()" id="refHistSelAll">全选</button>
+          <span class="ref-hist-bar-info" id="refHistSelInfo">已选 0 张</span>
+          <button class="btn-sm" id="refHistDelSel" onclick="deleteSelectedRefHistory()" style="color:var(--error)">删除</button>
+        </div>
       </div>
     </div>
 
