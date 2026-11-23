@@ -4201,7 +4201,48 @@ function resultAction(el, action) {
     case 'refine': refinePromptWithImage(src); break;
     case 'compare': openRefCompare({ dataset: { src: src, ref: img.refSavedPath || (img.isEdit ? state.lastEditRefSavedPath : '') || '' } }); break;
     case 'refineSelect': toggleRefineSelect(el, src); break;
+    case 'useAsRef': useResultAsReference(img); break;
   }
+}
+
+/**
+ * 把结果图直接设为参考图(继续微调 / 生成变体的核心入口)。
+ * 原来要: 点"编辑"→打开画板→保存→回生成页, 四步; 现在一步到位。
+ * 同时会写进参考图历史, 之后能反复取用。
+ */
+/**
+ * 预览里把当前图设为参考图(历史图 / 结果图都适用)。
+ * 历史项可能只存了 savedPath(b64 已删以省空间), 这时从磁盘读一次。
+ */
+async function previewUseAsRef() {
+  const item = state.previewItem;
+  if (!item) { showToast('没有可用的图片', 'error'); return; }
+  let b64 = item.b64 || null;
+  let mime = item.mime || null;
+  if (!b64 && item.savedPath) {
+    const dataUrl = await cachedReadFile(item.savedPath);
+    const m = /^data:([^;]+);base64,([\s\S]*)$/.exec(dataUrl || '');
+    if (m) { mime = mime || m[1]; b64 = m[2]; }
+  }
+  if (!b64) { showToast('原图已丢失，无法设为参考图', 'error'); return; }
+  const ext = (mime === 'image/jpeg') ? 'jpg' : (mime === 'image/webp' ? 'webp' : 'png');
+  await addRefImage(b64, 'ref_' + Date.now() + '.' + ext, mime || 'image/png');
+  closePreview();
+  switchTab('generate');
+  const p = document.getElementById('promptInput');
+  if (p) { try { p.focus(); } catch (e) {} }
+}
+
+async function useResultAsReference(img) {
+  if (!img || !img.b64) {
+    showToast('这张图没有内联数据，请先保存到相册再从相册选用', 'warn');
+    return;
+  }
+  const ext = (img.mime === 'image/jpeg') ? 'jpg' : (img.mime === 'image/webp' ? 'webp' : 'png');
+  await addRefImage(img.b64, 'gen_' + Date.now() + '.' + ext, img.mime || 'image/png');
+  switchTab('generate');
+  const p = document.getElementById('promptInput');
+  if (p) { try { p.focus(); } catch (e) {} }
 }
 
 /** 点击结果图 → 打开预览(结果区 img 有 cursor:pointer 但此前没有任何点击行为) */
@@ -4267,6 +4308,13 @@ function resultItemHTML(img, isEdit, idx) {
             <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
           </svg>
           编辑
+        </button>
+        <button class="btn-sm" data-ri="${ri}" onclick="resultAction(this,'useAsRef')" title="把这张结果图作为参考图，继续微调/生成变体">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 12v7a1 1 0 0 0 1 1h7"/><path d="M20 12V5a1 1 0 0 0-1-1h-7"/>
+            <path d="M14 4l6 6"/><path d="M10 20l-6-6"/>
+          </svg>
+          设为参考
         </button>`;
   return `
       ${mediaEl}
