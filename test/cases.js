@@ -306,6 +306,67 @@ const historyModelFilter = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 13. 参数清单与快照函数保持一致(防止有人改回硬编码后漏字段) ----------
+const paramSpecConsistency = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var snap = snapshotGenParams();
+    var expected = GEN_PARAM_KEYS.concat(Object.keys(VIDEO_PARAM_MAP)).sort();
+    return JSON.stringify({ actual: Object.keys(snap).sort(), expected: expected });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.actual, x.expected, 'snapshotGenParams 的键必须与 GEN_PARAM_KEYS+VIDEO_PARAM_MAP 完全一致');
+  page.assertNoPageErrors();
+};
+
+// ---------- 14. 工作区往返: 参数/参考图/蒙版都要正确保存与恢复 ----------
+const workspaceRoundTrip = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    // 工作区 A: 一套参数 + 参考图 + 蒙版
+    state.size='512x512'; state.quality='high'; state.n=2; state.style='vivid';
+    state.background='transparent'; state.moderation='low';
+    state.inputFidelity='high'; state.outputCompression='70';
+    state.video = { duration:'8', ratio:'9:16', fps:'24' };
+    state.references = [{ b64:'AAA', name:'a.png', mime:'image/png' }];
+    state.maskB64 = 'MASK';
+    var snapA = workspaceSnapshot();
+
+    // 切到"工作区 B": 全部改成别的值(模拟切工作区后的状态)
+    state.size='1024x1024'; state.quality='low'; state.n=1; state.style='';
+    state.background='opaque'; state.moderation='auto';
+    state.inputFidelity='auto'; state.outputCompression='';
+    state.video = { duration:'5', ratio:'16:9', fps:'' };
+    state.references = [];
+    state.maskB64 = null;
+
+    // 回到 A
+    workspaceApply(snapA);
+    return JSON.stringify({
+      size: state.size, quality: state.quality, n: state.n, style: state.style,
+      background: state.background, moderation: state.moderation,
+      inputFidelity: state.inputFidelity, outputCompression: state.outputCompression,
+      video: state.video,
+      refs: state.references.length,
+      maskCleared: state.maskB64 === null
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.size, '512x512', '尺寸应恢复');
+  assert.equal(x.quality, 'high', '质量应恢复');
+  assert.equal(x.n, 2, '张数应恢复');
+  assert.equal(x.style, 'vivid', '风格应恢复');
+  assert.equal(x.background, 'transparent', '背景应恢复');
+  assert.equal(x.moderation, 'low', '审核应恢复');
+  assert.equal(x.inputFidelity, 'high', '保真度应恢复');
+  assert.equal(x.outputCompression, '70', '压缩率应恢复');
+  assert.equal(x.video, { duration: '8', ratio: '9:16', fps: '24' }, '视频参数应恢复');
+  assert.equal(x.refs, 1, '参考图应恢复');
+  assert.ok(x.maskCleared, '蒙版不应随工作区恢复(属于一次性编辑状态)');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
@@ -337,6 +398,8 @@ const CASES = [
       { timestamp: 2, prompt: 'v2', kind: 'video', model: 'm', url: 'https://cdn/b.mp4', format: 'mp4', mime: 'video/mp4' },
     ] }),
   }],
+  ['参数清单与快照函数一致', paramSpecConsistency],
+  ['工作区往返保存参数与参考图', workspaceRoundTrip],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },

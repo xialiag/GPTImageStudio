@@ -537,6 +537,58 @@ function animateThemeIcon() {
   btn.classList.add('spin');
 }
 
+// ===== 状态清单（单一事实来源）=====
+// 历史上"快照/重置漏字段"造成过 4 次真实缺陷:
+//   · 批处理完全没有参数快照 → 历史记录成批处理结束时的值
+//   · snapshotGenParams 漏视频参数 → 时长记成没生效过的数
+//   · resetSessionImages 漏反推记忆 → 换配置后拿旧 prompt 当基线
+//   · workspaceSnapshot 漏 6 组参数 → 切工作区后沿用上一个工作区的值
+// 根因是每个函数都手写一份字段清单。这里把它们收成一份, 新增参数只改这里。
+// (测试里有断言: snapshotGenParams() 的键必须与这两组清单严格一致)
+
+/** 生成参数(顶层扁平字段, 直接同名读写) */
+const GEN_PARAM_KEYS = [
+  'size', 'quality', 'model', 'format', 'n', 'seed', 'style',
+  'negativePrompt', 'background', 'moderation', 'inputFidelity', 'outputCompression',
+  'userIdentifier',
+];
+
+/** 视频参数嵌在 state.video 里; 快照时用 videoXxx 作为键(历史记录沿用这套命名) */
+const VIDEO_PARAM_MAP = { videoDuration: 'duration', videoRatio: 'ratio', videoFps: 'fps' };
+
+/** 会话级状态: 换配置 / 换工作区后必须恢复出厂值 */
+const SESSION_STATE_DEFAULTS = {
+  references: () => [],
+  maskB64: () => null,
+  refImageB64: () => null,
+  refImageName: () => null,
+  refineSelected: () => [],
+  lastGeneratePrompt: () => '',
+  lastEditRefSavedPath: () => null,
+  previewItem: () => null,
+  lastReversePrompt: () => '',
+  lastReverseRef: () => '',
+};
+
+/** 把一份参数快照写回 state(工作区切换 / 复用记录); 只覆盖快照里确实存在的键 */
+function applyGenParams(p) {
+  if (!p || typeof p !== 'object') return;
+  GEN_PARAM_KEYS.forEach(function (k) {
+    if (p[k] !== undefined) state[k] = p[k];
+  });
+  Object.keys(VIDEO_PARAM_MAP).forEach(function (snapKey) {
+    const v = p[snapKey];
+    if (v !== undefined) state.video[VIDEO_PARAM_MAP[snapKey]] = v;
+  });
+}
+
+/** 会话状态恢复出厂(不负责重绘) */
+function resetSessionState() {
+  Object.keys(SESSION_STATE_DEFAULTS).forEach(function (k) {
+    state[k] = SESSION_STATE_DEFAULTS[k]();
+  });
+}
+
 // ===== Profile 管理（多 API 配置）=====
 function loadProfiles() {
   const saved = localStorage.getItem('gpt_profiles');
@@ -1281,18 +1333,7 @@ function closeVisionModelMenu() {
  *  切换/新建 API 配置时必须清空: 否则上家配置挂载的参考图会被带进新 baseUrl 的请求
  *  (跨配置数据串号, 且用户以为已经切干净)。 */
 function resetSessionImages() {
-  state.references = [];
-  state.refImageB64 = null;
-  state.refImageName = null;
-  state.maskB64 = null;
-  state.refineSelected = [];
-  state.lastGeneratePrompt = '';
-  state.lastEditRefSavedPath = null;
-  state.previewItem = null;
-  // 反推的"迭代记忆"(上一张图的 prompt + 指纹)跨会话留着没有意义:
-  // 换配置/换工作区后拿旧 prompt 当基线会污染新一轮反推
-  state.lastReversePrompt = '';
-  state.lastReverseRef = '';
+  resetSessionState();   // 字段清单见 SESSION_STATE_DEFAULTS
   if (typeof renderRefList === 'function') renderRefList();
 }
 
@@ -4110,16 +4151,14 @@ function parseImagesResponseRaw(resp, prompt) {
 // 统一保存生成历史 (异步落盘, 不阻塞 UI)
 // 生成开始时快照参数: 否则用户在生成期间改了尺寸/模型, 历史里记的就是"新值"而非本次真实参数
 function snapshotGenParams() {
-  return {
-    size: state.size, quality: state.quality, model: state.model,
-    format: state.format, seed: state.seed, style: state.style,
-    n: state.n, negativePrompt: state.negativePrompt,
-    background: state.background, moderation: state.moderation,
-    inputFidelity: state.inputFidelity, outputCompression: state.outputCompression,
-    // 视频参数同样要快照: 原来 duration 是在生成完成时读 state.video.duration,
-    // 用户中途改了时长, 历史里记的就是没生效过的那个值
-    videoDuration: state.video.duration, videoRatio: state.video.ratio, videoFps: state.video.fps,
-  };
+  const o = {};
+  GEN_PARAM_KEYS.forEach(function (k) { o[k] = state[k]; });
+  // 视频参数同样要快照: 原来 duration 是在生成完成时读 state.video.duration,
+  // 用户中途改了时长, 历史里记的就是没生效过的那个值
+  Object.keys(VIDEO_PARAM_MAP).forEach(function (snapKey) {
+    o[snapKey] = state.video[VIDEO_PARAM_MAP[snapKey]];
+  });
+  return o;
 }
 
 /** 构造一条历史记录(供逐张保存与批量保存共用, 避免字段清单两处漂移) */
@@ -5878,29 +5917,15 @@ document.addEventListener('paste', (e) => {
 // ===== 工作区 (Workspace) =====
 function workspaceSnapshot() {
   const promptInput = document.getElementById('promptInput');
-  return {
+  // 参数部分直接复用 snapshotGenParams(): 它由 GEN_PARAM_KEYS / VIDEO_PARAM_MAP 派生,
+  // 新增参数不会在这里漏掉(历史上正是这里漏了 6 组参数)
+  return Object.assign({
     prompt: promptInput ? promptInput.value : '',
-    size: state.size,
-    quality: state.quality,
-    format: state.format,
-    n: state.n,
-    seed: state.seed,
-    negativePrompt: state.negativePrompt,
-    style: state.style,
-    // 模型/任务类型是工作区的核心语义(一个工作区做图、另一个做视频), 必须随快照走
-    model: state.model,
+    // 任务类型是工作区的核心语义(一个工作区做图、另一个做视频)
     taskType: state.taskType,
     // 蒙版不进快照(它是画板编辑的临时产物), 但应用时要显式清掉, 否则会污染新工作区
     references: state.references.slice(),
-    // 高级参数与视频参数也必须进快照: 否则切工作区后仍沿用上一个工作区的值,
-    // 与 snapshotGenParams 记录的完整清单不一致
-    background: state.background,
-    moderation: state.moderation,
-    inputFidelity: state.inputFidelity,
-    outputCompression: state.outputCompression,
-    userIdentifier: state.userIdentifier,
-    video: { duration: state.video.duration, ratio: state.video.ratio, fps: state.video.fps },
-  };
+  }, snapshotGenParams());
 }
 
 function workspaceApply(snap) {
@@ -5908,13 +5933,9 @@ function workspaceApply(snap) {
   const charCount = document.getElementById('charCount');
   if (promptInput) promptInput.value = snap.prompt || '';
   if (charCount) charCount.textContent = (snap.prompt || '').length;
-  state.size = snap.size || state.size;
-  state.quality = snap.quality || state.quality;
-  state.format = snap.format || state.format;
-  state.n = snap.n || state.n;
-  state.seed = snap.seed || '';
-  state.negativePrompt = snap.negativePrompt || '';
-  state.style = snap.style || '';
+  // 任务类型先切(它会触发模型合法回落), 之后由 applyGenParams 写回快照里的模型
+  if (snap.taskType && snap.taskType !== state.taskType) setTaskType(snap.taskType, false);
+  applyGenParams(snap);   // 参数清单见 GEN_PARAM_KEYS / VIDEO_PARAM_MAP
   state.references = (snap.references || []).slice();
   state.refImageB64 = state.references.length ? state.references[0].b64 : null;
   state.refImageName = state.references.length ? state.references[0].name : null;
@@ -5923,24 +5944,14 @@ function workspaceApply(snap) {
   state.refineSelected = [];
   state.lastGeneratePrompt = '';
   state.lastEditRefSavedPath = null;
-  // 任务类型/模型随工作区切换(切类型会触发模型合法回落, 之后写回快照的模型)
-  if (snap.taskType && snap.taskType !== state.taskType) setTaskType(snap.taskType, false);
-  if (snap.model) state.model = snap.model;
-  if (snap.background !== undefined) state.background = snap.background;
-  if (snap.moderation !== undefined) state.moderation = snap.moderation;
-  if (snap.inputFidelity !== undefined) state.inputFidelity = snap.inputFidelity;
-  if (snap.outputCompression !== undefined) state.outputCompression = snap.outputCompression;
-  if (snap.userIdentifier !== undefined) state.userIdentifier = snap.userIdentifier;
-  if (snap.video) state.video = { duration: snap.video.duration, ratio: snap.video.ratio, fps: snap.video.fps };
-  const usable = state.taskType === 'video' ? state.videoModels : state.imageModels;
-  if (usable.length && !usable.includes(state.model)) state.model = usable[0];
+  // 模型可能不在当前分类列表里 → 回落, 避免发给上游报错
+  ensureModelUsable();
   syncCustomSelect('csModel', 'model', state.model);
   applyModelCapabilities();
   renderRefList();
   syncParamControls();
 }
 
-// 同步参数控件(尺寸/质量/格式/张数/风格/种子/负面词)
 function syncParamControls() {
   document.querySelectorAll('.size-btn').forEach(function(b) { b.classList.toggle('active', b.dataset.size === state.size); });
   document.querySelectorAll('#qualityGroup .pill').forEach(function(p) { p.classList.toggle('active', p.dataset.val === state.quality); });
