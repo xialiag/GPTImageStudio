@@ -5029,7 +5029,18 @@ async function reuseHistoryItem(ts) {
                      : { b64: dataUrl.split(',')[1] || dataUrl, name: 'ref.png', mime: 'image/png' });
     }
   }
-  state.references = sanitizeRefs(newRefs, '历史记录中的参考图');
+  if (item.isEdit) {
+    // 图生图记录: 参考图是这次生成的一部分, 必须跟着复用(读不到就清空并告知原图已丢失,
+    // 否则会静默变成纯文生图, 结果完全不是用户预期)
+    state.references = sanitizeRefs(newRefs, '历史记录中的参考图');
+    if (!state.references.length) showToast('该记录的参考原图已丢失，将按文生图复现', 'warn');
+  } else if (!state.references.length) {
+    // 文生图记录本来就没有参考图 —— 不动用户当前已选的参考图
+  } else {
+    // 文生图记录 + 用户当前已有参考图: 用户点"填入"多半只想复用提示词/参数,
+    // 直接清空会把他辛苦选的图弄丢(原实现就是无条件覆盖)
+    showToast('已复用提示词与参数，保留了当前参考图', 'ok');
+  }
   state.refImageB64 = state.references.length ? state.references[0].b64 : null;
   state.refImageName = state.references.length ? state.references[0].name : null;
   state.maskB64 = null;   // 蒙版不随历史复用
