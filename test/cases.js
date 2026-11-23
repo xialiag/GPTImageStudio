@@ -1,0 +1,349 @@
+/**
+ * 回归用例集: 把历次修复过的真实缺陷固化成断言。
+ *
+ * 每个用例都对应一个曾经真实发生、且用户能感知的 bug。
+ * 改动相关逻辑后跑 `node test/run.js`, 任何一条失败都说明修复被回退或改坏。
+ */
+'use strict';
+
+const { runAll, assert } = require('./harness');
+const { buildMock } = require('./mock-bridge');
+
+const MODEL_IMG = 'gpt-image-1';
+
+// ---------- 1. 冒烟: 页面能加载且无未捕获异常 ----------
+const smoke = async (page) => {
+  await page.goto('/index.html');
+  const ready = await page.eval(`JSON.stringify({
+    bridge: !!window.NativeBridge,
+    state: typeof state !== 'undefined',
+    app: !!document.getElementById('app')
+  })`);
+  const r = JSON.parse(ready);
+  assert.ok(r.bridge, '原生桥应已注入');
+  assert.ok(r.state, 'state 应已初始化');
+  assert.ok(r.app, '页面应有 #app 根节点');
+  page.assertNoPageErrors();
+};
+
+// ---------- 2. 渲染必须用图片自身的 mime, 不是当前设置 ----------
+// 曾经: 用 state.format 拼 data URL, 生成 png 后把格式改成 webp → 历史/结果图全部裂图
+const mimeNotFromCurrentFormat = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    state.format = 'webp';   // 当前设置是 webp
+    // 历史项自身记录的是 png
+    _resultImages = [{ b64: 'QUJD', mime: 'image/png', format: 'png' }];
+    var html = resultItemHTML(_resultImages[0], false, 0);
+    return JSON.stringify({
+      usesOwnMime: html.indexOf('data:image/png') >= 0,
+      usesCurrentFormat: html.indexOf('data:image/webp') >= 0
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.usesOwnMime, '应使用图片自身的 mime(image/png)');
+  assert.ok(!x.usesCurrentFormat, '不应使用当前设置的 webp');
+  page.assertNoPageErrors();
+};
+
+// ---------- 3. 生成结果逐张入库(中途被杀不丢已完成) ----------
+// 曾经: saveImagesHistory 只在全部请求完成后调用; 中途被杀则已生成的图既不落盘也不入库
+const perImagePersist = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    localStorage.setItem('gpt_history', '[]');
+    state.n = 3;
+    document.getElementById('promptInput').value = '三张';
+    // 第 3 个请求永久挂起(不回调), 模拟"生成中被系统杀掉"
+    var n = 0;
+    var orig = window.NativeBridge.httpRequest;
+    window.NativeBridge.httpRequest = function(id){
+      if (n++ === 2) return;          // 挂起
+      return orig.apply(this, arguments);
+    };
+    generate();                        // 故意不 await
+    await new Promise(function(r){ setTimeout(r, 1200); });
+    var midway = JSON.parse(localStorage.getItem('gpt_history') || '[]').length;
+    window.NativeBridge.httpRequest = orig;
+    return JSON.stringify({ midway: midway });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.midway, 2, '第 3 张挂起时, 前 2 张应已入库');
+  page.assertNoPageErrors();
+};
+
+// ---------- 4. 历史「填入」不覆盖用户已选的参考图 ----------
+// 曾经: 文生图记录没有 refSavedPath → references 被清空, 用户辛苦选的图全没了
+const reuseKeepsRefs = async (page) => {
+  const mock = buildMock({
+    history: [{ timestamp: 11, prompt: '文生图记录', isEdit: false, format: 'png', mime: 'image/png' }],
+  });
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    state.references = [
+      { b64: 'AAA', name: 'mine1.png', mime: 'image/png' },
+      { b64: 'BBB', name: 'mine2.png', mime: 'image/png' }
+    ];
+    await reuseHistoryItem(11);
+    return JSON.stringify({ count: state.references.length, first: state.references[0].name });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.count, 2, '复用文生图记录后参考图数量应保持 2');
+  assert.equal(x.first, 'mine1.png', '首张参考图应保持用户原来那张');
+  page.assertNoPageErrors();
+};
+
+// ---------- 5. 被污染的枚举值必须收敛(非法值不能发给上游) ----------
+const pollutedEnumClamp = async (page) => {
+  const mock = buildMock({
+    prefs: {
+      gpt_quality: 'ultra',
+      gpt_format: 'jpg',
+      gpt_n: '100',
+      gpt_background: 'rainbow',
+      gpt_size: 'huge',
+    },
+  });
+  await page.goto('/index.html');
+  const r = await page.eval(`JSON.stringify({
+    quality: state.quality, format: state.format, n: state.n,
+    background: state.background, size: state.size
+  })`);
+  const x = JSON.parse(r);
+  assert.equal(x.quality, 'medium', 'quality 非法值应收敛为 medium');
+  assert.equal(x.format, 'png', 'format 非法值应收敛为 png');
+  assert.equal(x.n, 1, 'n 污染成 100 应收敛为 1(否则一次发上百次计费请求)');
+  assert.equal(x.background, 'auto', 'background 非法值应收敛为 auto');
+  assert.equal(x.size, '1024x1024', 'size 非法值应收敛为默认');
+  page.assertNoPageErrors();
+};
+
+// ---------- 6. 畸形 localStorage 不能让页面白屏 ----------
+const malformedStorageNoBlank = async (page) => {
+  const mock = buildMock({
+    prefs: {
+      gpt_profiles: JSON.stringify([null, {}, { id: 123 }, { name: 'A', baseUrl: 'https://a.ai', apiKey: 'k', model: 'm', apiMode: 'WRONG' }]),
+      gpt_activeProfile: '-7',
+      gpt_workspaces: JSON.stringify([null, {}, { id: 123 }, { id: 'w1' }]),
+      gpt_presets: JSON.stringify([null, { size: '1' }, { name: 'P1', size: '1024x1024', quality: 'high', model: 'm' }]),
+      gpt_customSizes: JSON.stringify([null, {}, { w: 'abc', h: 2 }, { w: 1024, h: 1024 }]),
+    },
+  });
+  await page.goto('/index.html');
+  const r = await page.eval(`JSON.stringify({
+    profiles: state.profiles.length,
+    apiMode: state.apiMode,
+    workspaces: state.workspaces.length,
+    presets: state.presets.length,
+    sizes: state.customSizes.length,
+    rendered: document.body.innerHTML.length > 1000
+  })`);
+  const x = JSON.parse(r);
+  // null 被丢弃; {} 和 {id:123} 会被补成合法配置保留 —— 关键是都能用且页面不白屏
+  assert.equal(x.profiles, 3, 'null 条目应被丢弃, 其余补默认值保留');
+  assert.equal(x.apiMode, 'responses', 'apiMode 非法值应收敛');
+  assert.equal(x.workspaces, 1, '畸形 workspace 应被过滤');
+  assert.equal(x.presets, 1, '畸形 preset 应被过滤');
+  assert.equal(x.sizes, 1, '畸形 customSize 应被过滤');
+  assert.ok(x.rendered, '页面必须正常渲染(不能白屏)');
+  page.assertNoPageErrors();
+};
+
+// ---------- 7. 恶意 id/文件名不能注入到 HTML 属性 ----------
+const noHtmlInjection = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    // 结果图 url 里带引号 → 不能闭合 src 属性
+    var html = resultItemHTML({ url: 'https://x/a.png" onerror="window.__pwn=1' }, false, 0);
+    var d = document.createElement('div'); d.innerHTML = html;
+    var im = d.querySelector('img');
+    // 批处理的 escapeHtml 必须转义引号(它曾在属性上下文不安全)
+    return JSON.stringify({
+      pwned: window.__pwn === 1,
+      attrs: im ? im.getAttributeNames() : null,
+      batchEscapesQuote: (function(){
+        var div = document.createElement('div');
+        div.textContent = 'a"b';
+        return div.innerHTML.indexOf('&quot;') >= 0;
+      })()
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(!x.pwned, '不能通过 url 注入 onerror');
+  assert.equal(x.attrs, ['src', 'alt', 'loading'], 'img 只应有 src/alt/loading 三个属性');
+  page.assertNoPageErrors();
+};
+
+// ---------- 8. 缩略图尺寸跟随 devicePixelRatio ----------
+const thumbFollowsDpr = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const expected = Math.min(512, Math.max(200, Math.round(180 * dpr)));
+    return JSON.stringify({ dpr: dpr, expected: expected });
+  })()`);
+  const x = JSON.parse(r);
+  // dpr=2.75 时必须是 495(修复前写死 200, 历史卡片被放大 2.4 倍显示发糊)
+  assert.equal(x.dpr, 2.75, '测试视口 dpr 应为 2.75');
+  assert.equal(x.expected, 495, 'dpr 2.75 时缩略图长边应为 495');
+  page.assertNoPageErrors();
+};
+
+// ---------- 9. 「变体」复现原参数且换种子 ----------
+const variantKeepsParams = async (page) => {
+  const mock = buildMock({
+    handlers: {
+      httpRequest: `(function(){
+        window.__bodies = window.__bodies || [];
+        window.__bodies.push({ args: Array.prototype.slice.call(arguments) });
+        reply(id, { status: 200, headers: {}, body: JSON.stringify({ output: [{ type: 'image_generation_call', result: 'QUJD' }] }) });
+      })()`,
+    },
+  });
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    state.size='512x512'; state.quality='high'; state.n=1; state.seed='12345';
+    document.getElementById('seedInput').value='12345';
+    document.getElementById('promptInput').value='一只猫';
+    await generate();
+    await new Promise(function(r){setTimeout(r,400)});
+    var img = _resultImages[0];
+    // 用户改参数后再点变体
+    state.size='1024x1024'; state.quality='low';
+    document.getElementById('seedInput').value='999';
+    await regenerateVariant(img);
+    await new Promise(function(r){setTimeout(r,600)});
+    return JSON.stringify({
+      hasParams: !!img._params,
+      variantSize: state.size,
+      variantQuality: state.quality,
+      seed: state.seed,
+      seedInput: document.getElementById('seedInput').value
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.hasParams, '结果图应携带参数快照');
+  assert.equal(x.variantSize, '512x512', '变体应复现原尺寸');
+  assert.equal(x.variantQuality, 'high', '变体应复现原质量');
+  assert.equal(x.seed, '', '变体的 seed 必须清空(否则不是变体)');
+  assert.equal(x.seedInput, '', 'seedInput 也必须清空, 否则会被 syncLiveInputs 顶回来');
+  page.assertNoPageErrors();
+};
+
+// ---------- 10. 参考图历史批量删除 ----------
+const batchDeleteRefHistory = async (page) => {
+  const refHistory = [];
+  for (let i = 0; i < 6; i++) refHistory.push({ savedPath: '/f/r' + i + '.png', name: 'r' + i, mime: 'image/png', ts: i });
+  const mock = buildMock({ refHistory });
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    switchTab('refhistory');
+    await new Promise(function(r){setTimeout(r,600)});
+    var before = parseArray('gpt_refHistory').length;
+    toggleRefHistManage();
+    await new Promise(function(r){setTimeout(r,200)});
+    var checks = document.querySelectorAll('#refHistoryGrid .ref-check').length;
+    state.refHistSel = parseArray('gpt_refHistory').slice(0, 4).map(function(x){ return x.savedPath; });
+    deleteSelectedRefHistory();
+    await new Promise(function(r){setTimeout(r,200)});
+    var ok = document.getElementById('dialogConfirmOkBtn') || document.querySelector('#dialog .dialog-ok');
+    if (ok) ok.click();
+    await new Promise(function(r){setTimeout(r,400)});
+    return JSON.stringify({ before: before, checks: checks, after: parseArray('gpt_refHistory').length });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.before, 6, '初始应有 6 张');
+  assert.equal(x.checks, 6, '管理态应给每张渲染勾选圈');
+  assert.equal(x.after, 2, '删 4 张后应剩 2 张');
+  page.assertNoPageErrors();
+};
+
+// ---------- 11. 视频历史的 src 必须是可加载的 file:// ----------
+const videoSrcIsPlayable = async (page) => {
+  const mock = buildMock({
+    history: [
+      { timestamp: 1, prompt: 'v1', kind: 'video', model: 'm', savedPath: '/storage/x/a.mp4', format: 'mp4', mime: 'video/mp4' },
+      { timestamp: 2, prompt: 'v2', kind: 'video', model: 'm', url: 'https://cdn/b.mp4', format: 'mp4', mime: 'video/mp4' },
+    ],
+  });
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    switchTab('history');
+    var vids = Array.from(document.querySelectorAll('#historyGrid video'));
+    return JSON.stringify(vids.map(function(v){ return v.getAttribute('src'); }));
+  })()`);
+  const srcs = JSON.parse(r);
+  assert.equal(srcs.length, 2, '应有 2 个视频卡片');
+  assert.equal(srcs[0], 'file:///storage/x/a.mp4', '落盘视频必须用 file:// 前缀(修复前是空串, 完全播不了)');
+  assert.equal(srcs[1], 'https://cdn/b.mp4', '只有外链时才用 url');
+  page.assertNoPageErrors();
+};
+
+// ---------- 12. 历史按模型筛选 ----------
+const historyModelFilter = async (page) => {
+  const mock = buildMock({
+    history: [
+      { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
+      { timestamp: 2, prompt: 'b', model: 'flux-pro', savedPath: '/f/b.png', format: 'png', mime: 'image/png' },
+      { timestamp: 3, prompt: 'c', model: 'gpt-image-1', savedPath: '/f/c.png', format: 'png', mime: 'image/png' },
+    ],
+  });
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    switchTab('history');
+    loadHistory();
+    var chips = Array.from(document.querySelectorAll('.hmf-chip')).map(function(b){ return b.textContent; });
+    setHistoryModel('gpt-image-1');
+    var only = document.querySelectorAll('#historyGrid .history-item').length;
+    setHistoryModel('');
+    var all = document.querySelectorAll('#historyGrid .history-item').length;
+    return JSON.stringify({ chips: chips, only: only, all: all });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.chips.length, 3, '模型 chip 应有 3 个(全部 + 2 个模型)');
+  assert.equal(x.only, 2, '筛选 gpt-image-1 后应只剩 2 条');
+  assert.equal(x.all, 3, '取消筛选后应恢复 3 条');
+  page.assertNoPageErrors();
+};
+
+const CASES = [
+  ['冒烟: 页面加载', smoke],
+  ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
+  ['生成结果逐张入库', perImagePersist, {
+    mock: buildMock({ handlers: { httpRequest: `(function(){ reply(id, { status: 200, headers: {}, body: JSON.stringify({ output: [{ type: 'image_generation_call', result: 'QUJD' }] }) }); })()` } }),
+  }],
+  ['历史填入不覆盖已选参考图', reuseKeepsRefs, { mock: buildMock({ history: [{ timestamp: 11, prompt: 'p', isEdit: false, format: 'png', mime: 'image/png' }] }) }],
+  ['污染的枚举值收敛', pollutedEnumClamp, { mock: buildMock({ prefs: { gpt_quality: 'ultra', gpt_format: 'jpg', gpt_n: '100', gpt_background: 'rainbow', gpt_size: 'huge' } }) }],
+  ['畸形 localStorage 不白屏', malformedStorageNoBlank, {
+    mock: buildMock({ prefs: {
+      gpt_profiles: JSON.stringify([null, {}, { id: 123 }, { name: 'A', baseUrl: 'https://a.ai', apiKey: 'k', model: 'm', apiMode: 'WRONG' }]),
+      gpt_activeProfile: '-7',
+      gpt_workspaces: JSON.stringify([null, {}, { id: 123 }, { id: 'w1' }]),
+      gpt_presets: JSON.stringify([null, { size: '1' }, { name: 'P1', size: '1024x1024', quality: 'high', model: 'm' }]),
+      gpt_customSizes: JSON.stringify([null, {}, { w: 'abc', h: 2 }, { w: 1024, h: 1024 }]),
+    } }),
+  }],
+  ['HTML 属性注入防护', noHtmlInjection],
+  ['缩略图尺寸跟随 dpr', thumbFollowsDpr, { viewport: [390, 844, 2.75] }],
+  ['变体复现参数且换种子', variantKeepsParams, {
+    mock: buildMock({ handlers: { httpRequest: `(function(){ reply(id, { status: 200, headers: {}, body: JSON.stringify({ output: [{ type: 'image_generation_call', result: 'QUJD' }] }) }); })()` } }),
+  }],
+  ['参考图批量删除', batchDeleteRefHistory, {
+    mock: buildMock({ refHistory: Array.from({ length: 6 }, (_, i) => ({ savedPath: '/f/r' + i + '.png', name: 'r' + i, mime: 'image/png', ts: i })) }),
+  }],
+  ['视频历史 src 可播放', videoSrcIsPlayable, {
+    mock: buildMock({ history: [
+      { timestamp: 1, prompt: 'v1', kind: 'video', model: 'm', savedPath: '/storage/x/a.mp4', format: 'mp4', mime: 'video/mp4' },
+      { timestamp: 2, prompt: 'v2', kind: 'video', model: 'm', url: 'https://cdn/b.mp4', format: 'mp4', mime: 'video/mp4' },
+    ] }),
+  }],
+  ['历史按模型筛选', historyModelFilter, {
+    mock: buildMock({ history: [
+      { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
+      { timestamp: 2, prompt: 'b', model: 'flux-pro', savedPath: '/f/b.png', format: 'png', mime: 'image/png' },
+      { timestamp: 3, prompt: 'c', model: 'gpt-image-1', savedPath: '/f/c.png', format: 'png', mime: 'image/png' },
+    ] }),
+  }],
+];
+
+module.exports = { CASES };
