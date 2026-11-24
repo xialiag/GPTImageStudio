@@ -73,11 +73,27 @@ async function waitPort(port, timeoutMs = 10000) {
 }
 
 /** 准备一个可服务的临时目录: 复制 assets 并注入 mock.js */
-function prepareSite(mockCode) {
+/** 清理历史遗留的临时目录(cleanup 偶发失败 + chrome 迟到写入会留下空目录) */
+function sweepStaleDirs(maxAgeMs = 5 * 60 * 1000) {
+  try {
+    for (const name of fs.readdirSync(os.tmpdir())) {
+      if (!name.startsWith('gptimg-')) continue;
+      const full = path.join(os.tmpdir(), name);
+      try {
+        if (Date.now() - fs.statSync(full).mtimeMs > maxAgeMs) {
+          fs.rmSync(full, { recursive: true, force: true });
+        }
+      } catch {}
+    }
+  } catch {}
+}
+
+function prepareSite(mockCode, intoDir) {
   // 没有显式 mock 时也要注入一个最小桥: 否则 http:// 下 window.NativeBridge 不存在,
   // app.js 里大量 hasNativeBridge() 分支会走浏览器兜底路径, 与真机行为不一致
   const effectiveMock = mockCode || require('./mock-bridge').buildMock();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gptimg-test-'));
+  const dir = intoDir || fs.mkdtempSync(path.join(os.tmpdir(), 'gptimg-test-'));
+  fs.mkdirSync(dir, { recursive: true });
   for (const f of ASSET_FILES) {
     const src = path.join(ASSETS_DIR, f);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, f));
@@ -141,13 +157,20 @@ class Page {
     const url = relUrl.startsWith('http') ? relUrl : this.baseUrl + relUrl;
     const sep = url.includes('?') ? '&' : '?';
     const full = cacheBust ? url + sep + '_t=' + Date.now() : url;
+    // 只认"目标路径"这一段做校验: 共享同一个 tab 时, navigate 之后旧文档还会短暂
+    // 报告 readyState==='complete', 只看 readyState 会让用例跑在上一页上
+    const marker = relUrl.split('?')[0];
     await this._send('Page.navigate', { url: full });
-    // 等 DOM 就绪: 轮询 document.readyState
-    for (let i = 0; i < 100; i++) {
-      const state = await this.eval('document.readyState');
-      if (state === 'complete') return;
+    for (let i = 0; i < 150; i++) {
+      try {
+        const ok = await this.eval(
+          `(location.href.indexOf(${JSON.stringify(marker)}) >= 0) && document.readyState === 'complete'`
+        );
+        if (ok) return;
+      } catch {}
       await sleep(100);
     }
+    throw new Error('页面加载超时: ' + full);
   }
 
   /** 在页面里求值; 抛出的异常会带回错误信息 */
@@ -196,6 +219,7 @@ async function runSuite(name, fn, opts = {}) {
     process.exitCode = 1;
     return;
   }
+  sweepStaleDirs();
   const siteDir = prepareSite(opts.mock);
   const httpPort = await freePort();
   const cdpPort = await freePort();
@@ -217,11 +241,17 @@ async function runSuite(name, fn, opts = {}) {
   });
   await new Promise((r) => server.listen(httpPort, '127.0.0.1', r));
 
-  const chrome = spawn(chromeBin, [
+  const chromeArgs = (port) => [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
     '--autoplay-policy=no-user-gesture-required',
-    `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, 'about:blank',
-  ], { stdio: 'ignore' });
+    // headless 页面默认会被当成后台标签页限流: 不可见页的 timer 最小 1s,
+    // 长时间后台还会进入 intensive throttling(1 分钟最多 1 次) ——
+    // 表现为「内部只等 6.8s 的用例跑了 69s」。这三个 flag 关掉节流。
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`, 'about:blank',
+  ];
 
   // chrome 被 SIGKILL 后, profile 目录仍可能被内核短暂占用; 直接 rmSync 会失败并留下
   // /tmp/gptimg-profile-* 垃圾(97 轮里手工清理过多次)。这里带间隔重试。
@@ -231,21 +261,43 @@ async function runSuite(name, fn, opts = {}) {
       catch { spawnSync('sleep', ['0.1']); }
     }
   };
+  const killChromeTree = (proc) => {
+    if (!proc || !proc.pid) return;
+    try { process.kill(-proc.pid, 'SIGKILL'); } catch {}
+    try { proc.kill('SIGKILL'); } catch {}
+  };
   const cleanup = () => {
-    try { chrome.kill('SIGKILL'); } catch {}
+    killChromeTree(chrome);
     try { server.close(); } catch {}
     rmWithRetry(siteDir);
     rmWithRetry(userDataDir);
   };
 
   let page = null;
+  let chrome = null;
   try {
-    if (!(await waitPort(cdpPort))) throw new Error('chromium CDP 端口未就绪');
+    // 启动 chrome; 端口未就绪或进程已退出时换端口重试一次(偶发 EADDRINUSE/启动失败)
+    let port = cdpPort;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      // detached: 让 chrome 及其 renderer/gpu 子进程组成独立进程组。
+      // 只 kill 主进程会留下孤儿子进程, 累积几十个之后新的实例会被系统拖慢
+      // (表现: 单独跑 7.6s 的用例, 跑到套件中段变成 72s)
+      chrome = spawn(chromeBin, chromeArgs(port), { stdio: 'ignore', detached: true });
+      const ready = await waitPort(port, 8000);
+      if (ready && chrome.exitCode === null) break;
+      killChromeTree(chrome);
+      await sleep(300);
+      if (attempt === 2) {
+        throw new Error(`chromium 启动失败(端口 ${port}, exitCode=${chrome.exitCode})`);
+      }
+      port = await freePort();
+    }
+    const cdpPortActual = port;
     // chrome 刚起时 /json/list 可能还没有 page target(或返回空), 短暂重试
     let target = null;
     for (let i = 0; i < 30 && !target; i++) {
       try {
-        const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+        const targets = await (await fetch(`http://127.0.0.1:${cdpPortActual}/json/list`)).json();
         target = targets.find((t) => t.type === 'page');
       } catch {}
       if (!target) await sleep(200);
@@ -274,9 +326,117 @@ async function runSuite(name, fn, opts = {}) {
 }
 
 /** 顺序跑多个用例, 任一失败不影响后续 */
+/**
+ * 跑全部用例, 共享一个 http server 与一个 chromium 实例。
+ * 逐用例起停 chrome 太贵(每次要初始化的 profile 目录), 插件式累加后
+ * 单条用例的耗时会被放大到十几倍; 这里只启动一次。
+ * mock 通过 Page.addScriptToEvaluateOnNewDocument 注入(每个用例的新文档都会执行),
+ * 因此不同用例可以有完全不同的初始数据。
+ */
 async function runAll(cases) {
-  for (const [name, fn, opts] of cases) {
-    await runSuite(name, fn, opts);
+  const chromeBin = process.env.CHROME_BIN || DEFAULT_CHROME;
+  if (!fs.existsSync(chromeBin)) {
+    console.error(`[跳过] 找不到 chromium: ${chromeBin}`);
+    process.exitCode = 1;
+    return;
+  }
+  sweepStaleDirs();
+  const siteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gptimg-test-'));
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gptimg-profile-'));
+  const httpPort = await freePort();
+  // 用例里写的是 goto('/index.html') 这类根路径, 而每个用例的文件在 case-N/ 下。
+  // 这里让根路径解析到"当前用例目录", 用例不必知道自己是第几个。
+  let currentCaseDir = siteRoot;
+  const server = http.createServer((req, res) => {
+    const rel = decodeURIComponent((req.url || '/').split('?')[0]).replace(/^\/+/, '') || 'index.html';
+    const base = rel.startsWith('case-') ? siteRoot : currentCaseDir;
+    const file = path.join(base, rel);
+    if (!file.startsWith(siteRoot)) { res.statusCode = 403; return res.end('forbidden'); }
+    fs.readFile(file, (err, buf) => {
+      if (err) { res.statusCode = 404; return res.end('not found'); }
+      const ext = path.extname(file);
+      const type = ext === '.js' ? 'text/javascript' : ext === '.css' ? 'text/css'
+        : ext === '.json' ? 'application/json' : ext === '.html' ? 'text/html'
+        : ext === '.mp4' ? 'video/mp4' : ext === '.webm' ? 'video/webm' : 'application/octet-stream';
+      res.setHeader('Content-Type', type);
+      res.end(buf);
+    });
+  });
+  await new Promise((r) => server.listen(httpPort, '127.0.0.1', r));
+
+  let chrome = null;
+  let page = null;
+  const killChromeTree = () => {
+    if (!chrome || !chrome.pid) return;
+    try { process.kill(-chrome.pid, 'SIGKILL'); } catch {}
+    try { chrome.kill('SIGKILL'); } catch {}
+  };
+  try {
+    const port = await freePort();
+    chrome = spawn(chromeBin, [
+      '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+      '--autoplay-policy=no-user-gesture-required',
+      '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      // 109+ 的 intensive throttling: 不可见页面 5 分钟后 timer 每次至少等 1 分钟,
+      // 表现为"内部只等 700ms 的用例跑 15s"。flag + CDP 双管齐下。
+      '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
+      `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`, 'about:blank',
+    ], { stdio: 'ignore', detached: true });
+
+    if (!(await waitPort(port, 10000))) throw new Error('chromium CDP 端口未就绪');
+    let target = null;
+    for (let i = 0; i < 30 && !target; i++) {
+      try {
+        const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+        target = targets.find((t) => t.type === 'page');
+      } catch {}
+      if (!target) await sleep(200);
+    }
+    if (!target) throw new Error('找不到 page target');
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', () => reject(new Error('CDP WebSocket 连接失败')), { once: true });
+    });
+    page = new Page(ws, `http://127.0.0.1:${httpPort}`);
+    await page.enable();
+    // headless 页面默认被当作不可见后台页, setTimeout 会被节流到 1s~1min 粒度。
+    // 这两个 CDP 命令让页面认为自己有焦点且处于 active 生命周期。
+    try { await page._send('Emulation.setFocusEmulationEnabled', { enabled: true }); } catch {}
+    try { await page._send('Page.setWebLifecycleState', { state: 'active' }); } catch {}
+
+    for (let i = 0; i < cases.length; i++) {
+      const [name, fn, opts = {}] = cases[i];
+      const caseDir = path.join(siteRoot, 'case-' + i);
+      const mockCode = opts.mock || require('./mock-bridge').buildMock();
+      prepareSite(mockCode, caseDir);
+      currentCaseDir = caseDir;
+      const t0 = Date.now();
+      try {
+        if (opts.viewport) await page.viewport(...opts.viewport);
+        else await page.viewport(390, 844, 1);
+        page.errors.length = 0;
+        await page.goto('/case-' + i + '/index.html');
+        await fn(page, { dir: caseDir, baseUrl: `http://127.0.0.1:${httpPort}` });
+        console.log(`[通过] ${name} (${Date.now() - t0}ms)`);
+      } catch (e) {
+        console.error(`[失败] ${name}: ${e.message}`);
+        if (page.errors.length) console.error('  页面异常: ' + page.errors.join(' | '));
+        process.exitCode = 1;
+      } finally {
+      }
+    }
+  } catch (e) {
+    console.error(`[环境失败] ${e.message}`);
+    process.exitCode = 1;
+  } finally {
+    if (page) page.close();
+    killChromeTree();
+    try { server.close(); } catch {}
+    try { fs.rmSync(siteRoot, { recursive: true, force: true }); } catch {}
+    const rmRetry = (d) => { for (let i = 0; i < 20; i++) { try { fs.rmSync(d, { recursive: true, force: true }); return; } catch { spawnSync('sleep', ['0.1']); } } };
+    rmRetry(userDataDir);
   }
 }
 

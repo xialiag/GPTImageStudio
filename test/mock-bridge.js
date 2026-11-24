@@ -79,6 +79,8 @@ function buildMock(o = {}) {
     .join('\n');
 
   return `(function(){
+  // 同一 chrome 实例会跑多个用例(同源), 不清空会继承上一个用例的键
+  try { localStorage.clear(); } catch (e) {}
   // 初始数据
 ${prefLines}
   window.__toasts = [];

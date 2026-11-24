@@ -768,6 +768,136 @@ const refDeleteCommits = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 25. 画布: 没画蒙版时导出 mask 必须是 null ----------
+// canvas-editor 此前 0 用例覆盖。OpenAI 的 mask 语义是"白=编辑区域",
+// 没画任何笔迹时导出的 null 才能让上层按"整图编辑"处理。
+const canvasMaskNullWhenEmpty = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var c = document.createElement('canvas'); c.width = 100; c.height = 80;
+    var g = c.getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(0,0,100,80);
+    var got = null;
+    window.CanvasEditor.open(c.toDataURL('image/png'), function(b64, maskB64){
+      got = { hasImg: !!b64, mask: maskB64 };
+    });
+    await new Promise(function(r){ setTimeout(r, 700); });
+    var btn = document.getElementById('ce-saveBtn');
+    if (!btn) return JSON.stringify({ err: 'no-save-button' });
+    btn.click();
+    await new Promise(function(r){ setTimeout(r, 500); });
+    return JSON.stringify({
+      hasImg: got && got.hasImg,
+      maskIsNull: got ? got.mask === null : null,
+      closed: document.getElementById('ce-overlay').style.display === 'none'
+    });
+  })()`);
+  const x = JSON.parse(r);
+  if (x.err) throw new Error(x.err);
+  assert.ok(x.hasImg, '应导出图片 dataURL');
+  assert.ok(x.maskIsNull, '没画笔迹时 mask 必须是 null(不能返回全透明图)');
+  assert.ok(x.closed, '保存成功后编辑器应关闭');
+  page.assertNoPageErrors();
+};
+
+// ---------- 26. 画布: 画一笔后 mask 是"白=编辑区域"且只覆盖笔迹 ----------
+const canvasMaskSemantics = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var c = document.createElement('canvas'); c.width = 100; c.height = 80;
+    var g = c.getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(0,0,100,80);
+    var got = null;
+    window.CanvasEditor.open(c.toDataURL('image/png'), function(b64, maskB64){
+      got = { mask: maskB64 };
+    });
+    await new Promise(function(r){ setTimeout(r, 700); });
+    var ov = document.getElementById('ce-overlay');
+    // 事件绑在 #ce-stage 上, 且 onDown 会 setPointerCapture(合成 pointerId 会抛错) → stub 掉
+    var stage = ov.querySelector('#ce-stage');
+    stage.setPointerCapture = function(){};
+    stage.releasePointerCapture = function(){};
+    var r0 = stage.getBoundingClientRect();
+    function pe(type, x, y){
+      stage.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true,
+        pointerId: 1, isPrimary: true, buttons: 1, pointerType: 'touch' }));
+    }
+    // 必须画在图片区域内: stage 780x208 而图 100x80 按 2.6 倍缩放后居中在 x≈260~520,
+    // 取 0.3 位置会落在图外的空白区, 结果是没画上(mask 为 null)
+    var cx = r0.left + r0.width * 0.5, cy = r0.top + r0.height * 0.5;
+    pe('pointerdown', cx, cy);
+    pe('pointermove', cx + 20, cy + 10);
+    pe('pointerup', cx + 20, cy + 10);
+    await new Promise(function(r){ setTimeout(r, 250); });
+    document.getElementById('ce-saveBtn').click();
+    await new Promise(function(r){ setTimeout(r, 500); });
+
+    if (!got || !got.mask) return JSON.stringify({ err: 'no-mask' });
+    // 解析导出的 mask, 统计白色/透明像素
+    var img = new Image();
+    await new Promise(function(res, rej){ img.onload = res; img.onerror = rej; img.src = got.mask; });
+    var mc = document.createElement('canvas');
+    mc.width = img.naturalWidth; mc.height = img.naturalHeight;
+    var mx = mc.getContext('2d');
+    mx.drawImage(img, 0, 0);
+    var d = mx.getImageData(0, 0, mc.width, mc.height).data;
+    var white = 0, transparent = 0, other = 0;
+    for (var i = 0; i < d.length; i += 4) {
+      if (d[i+3] === 0) transparent++;
+      else if (d[i] === 255 && d[i+1] === 255 && d[i+2] === 255 && d[i+3] === 255) white++;
+      else other++;
+    }
+    return JSON.stringify({
+      w: mc.width, h: mc.height,
+      white: white, transparent: transparent, other: other,
+      total: mc.width * mc.height
+    });
+  })()`);
+  const x = JSON.parse(r);
+  if (x.err) throw new Error(x.err);
+  assert.equal(x.w, 100, 'mask 宽度应与原图一致');
+  assert.equal(x.h, 80, 'mask 高度应与原图一致');
+  assert.ok(x.white > 0, '笔迹区域应是白色(OpenAI 语义: 白=编辑)');
+  assert.ok(x.transparent > 0, '未画区域应是透明');
+  assert.equal(x.other, 0, 'mask 只应有纯白与全透明两种像素(不能有半透明脏边)');
+  page.assertNoPageErrors();
+};
+
+
+// ---------- 27. 画布: 导出失败时必须保留画布(不能让用户的蒙版/标注跟着消失) ----------
+// 曾经 save() 先 close() 再导出, 一旦 toDataURL 抛错(超大画布 OOM/InvalidState),
+// 编辑器已经关闭且 S=null, 用户画的蒙版和标注全部丢失且无法重试。
+const canvasExportFailureKeepsOpen = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var c = document.createElement('canvas'); c.width = 100; c.height = 80;
+    var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0,0,100,80);
+    var called = 0;
+    window.CanvasEditor.open(c.toDataURL('image/png'), function(){ called++; });
+    await new Promise(function(r){ setTimeout(r, 700); });
+    var ov = document.getElementById('ce-overlay');
+    var btn = document.getElementById('ce-saveBtn');
+
+    // 让导出抛错
+    var orig = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL = function(){ throw new Error('simulated export failure'); };
+    btn.click();
+    await new Promise(function(r){ setTimeout(r, 300); });
+    var keptOpen = getComputedStyle(ov).display !== 'none';
+    HTMLCanvasElement.prototype.toDataURL = orig;
+
+    // 恢复后重试应成功
+    btn.click();
+    await new Promise(function(r){ setTimeout(r, 400); });
+    var closedAfterRetry = getComputedStyle(ov).display === 'none';
+    return JSON.stringify({ keptOpen: keptOpen, closedAfterRetry: closedAfterRetry, savedCount: called });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.keptOpen, '导出失败时编辑器必须保持打开(否则用户画的内容全丢)');
+  assert.ok(x.closedAfterRetry, '恢复后重试保存应成功并关闭');
+  assert.equal(x.savedCount, 1, '失败那次不应触发 onSave 回调');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
@@ -835,6 +965,9 @@ const CASES = [
   ['参考图删除窗口结束后真删文件', refDeleteCommits, {
     mock: buildMock({ refHistory: [{ savedPath: '/f/only.png', name: 'only', mime: 'image/png', ts: 0 }] }),
   }],
+  ['画布: 无蒙版导出 null', canvasMaskNullWhenEmpty],
+  ['画布: 蒙版白=编辑区域语义', canvasMaskSemantics],
+  ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
