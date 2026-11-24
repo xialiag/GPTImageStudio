@@ -862,6 +862,52 @@ const modelsRaceGuard = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 33. 批处理: 一次跑完全部(逐张换参考图)且不污染用户已选参考图 ----------
+// batch-mode.js 的 run() 是主流程(逐张 applyRefImage → generateImageEdit → restoreRefImage),
+// 此前只有"超量提示"和"文件名注入"两条用例, 主流程零覆盖。
+// 两个关键不变量: ①每张都跑完并各自有结果 ②跑完把用户的参考图原样还回去
+const batchRunAll = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var inputs = document.querySelectorAll('input[type="file"][multiple]');
+    if (!inputs.length) return JSON.stringify({ err: 'no-file-input' });
+    var input = inputs[inputs.length - 1];
+    var dt = new DataTransfer();
+    for (var i = 0; i < 3; i++) dt.items.add(new File([new Uint8Array(64)], 'b' + i + '.png', { type: 'image/png' }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise(function(r){ setTimeout(r, 900); });
+    var files = window.BatchMode.getFiles();
+    // 用户已选的参考图(批处理必须原样还回来)
+    state.references = [{ b64: 'AAAA', name: 'keep.png', mime: 'image/png' }];
+    state.refImageB64 = 'AAAA';
+    state.refImageName = 'keep.png';
+    state.generating = true;
+    var res = await window.BatchMode.run('统一提示词');
+    var perFile = files.map(function(f){
+      var g = window.BatchMode.getResult(f.id);
+      return g ? g.length : 0;
+    });
+    return JSON.stringify({
+      nFiles: files.length, res: res, perFile: perFile,
+      refs: state.references.map(function(x){ return x.name; }),
+      refB64: state.refImageB64
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(!x.err, '应能找到批处理的 file input: ' + r);
+  assert.equal(x.nFiles, 3, '应加进 3 张图');
+  assert.equal(x.res.total, 3, '总数应为 3');
+  assert.equal(x.res.ok, 3, '3 张都应成功, 实际 ' + JSON.stringify(x.res));
+  assert.equal(x.res.failed, 0, '不应有失败');
+  assert.equal(x.res.cancelled, false, '不应被取消');
+  assert.equal(x.perFile, [1, 1, 1], '每张都应有 1 张结果, 实际 ' + JSON.stringify(x.perFile));
+  assert.equal(x.refs, ['keep.png'], '批处理结束后必须还原用户已选的参考图, 实际 ' + JSON.stringify(x.refs));
+  assert.equal(x.refB64, 'AAAA', '还原时 refImageB64 也要一起恢复, 实际 ' + x.refB64);
+  page.assertNoPageErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -1186,6 +1232,9 @@ const CASES = [
   ['渲染层幂等且回填所有输入', renderLayerIdempotent],
   ['全渲染路径注入扫描', xssAllRenderPaths],
   ['批处理: 超量选择必须提示', batchOverflowHint],
+  ['批处理: 跑完全部且还原参考图', batchRunAll, {
+    mock: buildMock({ handlers: { httpRequest: `reply(id, { status: 200, headers: {}, body: JSON.stringify({ output: [{ type: 'image_generation_call', result: 'QUJD' }] }) })` } }),
+  }],
   ['批处理文件名注入防护', batchGridFileNameInjection],
   ['端到端: 生成成功链路', e2eGenerateSuccess, {
     mock: buildMock({ handlers: {
