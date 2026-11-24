@@ -37,22 +37,32 @@
 
   function addFiles(fileList) {
     const arr = Array.prototype.slice.call(fileList);
-    let rejected = 0, tooBig = 0, overflow = 0;
+    let rejected = 0, tooBig = 0, overflow = 0, pending = 0;
+    // 提示必须等所有 FileReader 回调结束: fileToB64 是异步的, 同步阶段 BM.files
+    // 还是空的, 一次选 25 张时全部通过同步检查, 真正的上限判断只能落在回调里。
+    const flush = () => {
+      if (pending > 0) return;
+      if (rejected) showToast('跳过 ' + rejected + ' 个非图片文件', 'warn');
+      if (tooBig) showToast('跳过 ' + tooBig + ' 张超过 10MB 的图片', 'warn');
+      if (overflow) showToast('最多 ' + BM_MAX_FILES + ' 张，超出 ' + overflow + ' 张已跳过', 'warn');
+    };
     arr.forEach(f => {
-      if (!f.type.startsWith('image/')) { rejected++; return; }
+      if (!f.type || !f.type.startsWith('image/')) { rejected++; return; }
       if (f.size > BM_MAX_ONE_BYTES) { tooBig++; return; }
-      if (BM.files.length >= BM_MAX_FILES) { overflow++; return; }
+      pending++;
       fileToB64(f, dataUrl => {
-        if (BM.files.length >= BM_MAX_FILES) return;   // 异步回调期间可能已被别的文件占满
-        // 不存完整 dataUrl 作 thumb: b64 已经存了一份, thumb 再存一份等于双倍内存
-        // (20 张 3MB 图 = 120MB), 缩略图在首次渲染时按需生成并缓存到 _thumb
-        BM.files.push({ id: 'bm_' + (++BM._uid), name: f.name, b64: dataUrl.split(',')[1], mime: f.type || 'image/png' });
-        renderGrid();
+        if (BM.files.length >= BM_MAX_FILES) overflow++;   // 异步回调期间可能已被别的文件占满
+        else {
+          // 不存完整 dataUrl 作 thumb: b64 已经存了一份, thumb 再存一份等于双倍内存
+          // (20 张 3MB 图 = 120MB), 缩略图在首次渲染时按需生成并缓存到 _thumb
+          BM.files.push({ id: 'bm_' + (++BM._uid), name: f.name, b64: dataUrl.split(',')[1], mime: f.type || 'image/png' });
+          renderGrid();
+        }
+        pending--;
+        flush();
       });
     });
-    if (rejected) showToast('跳过 ' + rejected + ' 个非图片文件', 'warn');
-    if (tooBig) showToast('跳过 ' + tooBig + ' 张超过 10MB 的图片', 'warn');
-    if (overflow) showToast('最多 ' + BM_MAX_FILES + ' 张，超出 ' + overflow + ' 张已跳过', 'warn');
+    flush();   // 全部被同步拒绝时(没有 pending)立即提示
   }
 
   function removeFile(id) {

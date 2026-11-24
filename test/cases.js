@@ -772,6 +772,39 @@ const refDeleteCommits = async (page) => {
 // ---------- 25. 画布: 没画蒙版时导出 mask 必须是 null ----------
 // canvas-editor 此前 0 用例覆盖。OpenAI 的 mask 语义是"白=编辑区域",
 // 没画任何笔迹时导出的 null 才能让上层按"整图编辑"处理。
+
+// ---------- 30. 批处理: 一次选超过 20 张必须提示"超出已跳过" ----------
+// addFiles 里同步遍历时判断 BM.files.length >= BM_MAX_FILES, 但 fileToB64 是异步的,
+// 同步阶段 BM.files.length 恒为 0 —— 一次选 25 张会全部通过检查, 异步回调里后 5 张
+// 被静默丢弃(overflow 计数也是 0), 用户只会觉得"我明明选了 25 张却只有 20 张"。
+const batchOverflowHint = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var toasts = [];
+    window.showToast = function(msg, kind){ toasts.push({ msg: msg, kind: kind }); };
+    var inputs = document.querySelectorAll('input[type="file"][multiple]');
+    if (!inputs.length) return JSON.stringify({ err: 'no-file-input' });
+    var input = inputs[inputs.length - 1];
+    var dt = new DataTransfer();
+    for (var i = 0; i < 25; i++) {
+      dt.items.add(new File([new Uint8Array(1024)], 'f' + i + '.png', { type: 'image/png' }));
+    }
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise(function(r){ setTimeout(r, 2500); });
+    return JSON.stringify({
+      count: window.BatchMode.getFiles().length,
+      toasts: toasts.map(function(t){ return t.msg; })
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(!x.err, '应能找到批处理的 file input: ' + r);
+  assert.equal(x.count, 20, '超过上限时只应保留 20 张, 实际 ' + x.count);
+  assert.ok(x.toasts.some(m => /超出/.test(m)),
+    '必须提示超出部分已被跳过, 实际提示: ' + JSON.stringify(x.toasts));
+  page.assertNoPageErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -1083,6 +1116,7 @@ const CASES = [
   }],
   ['渲染层幂等且回填所有输入', renderLayerIdempotent],
   ['全渲染路径注入扫描', xssAllRenderPaths],
+  ['批处理: 超量选择必须提示', batchOverflowHint],
   ['批处理文件名注入防护', batchGridFileNameInjection],
   ['端到端: 生成成功链路', e2eGenerateSuccess, {
     mock: buildMock({ handlers: {
