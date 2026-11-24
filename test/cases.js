@@ -908,6 +908,45 @@ const batchRunAll = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 34. 所有 tab 都要能渲染(不抛异常且渲染出内容) ----------
+// 原冒烟用例只验证页面加载, 六个 tab 里有五个的渲染路径从未被执行过。
+// JS 异常在 WebView 里既不弹窗也不进 logcat, 用户只会看到一块空白 —— 所以逐页遍历。
+const allTabsRender = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var tabs = ['generate', 'history', 'refhistory', 'prompts', 'settings', 'logs'];
+    var out = [];
+    for (var i = 0; i < tabs.length; i++) {
+      var t = tabs[i];
+      var entry = { tab: t };
+      try {
+        switchTab(t);
+        // prompts 页要拉 fenjue.json、logs 页要读日志, 给足时间
+        await new Promise(function(r){ setTimeout(r, 450); });
+        var el = document.getElementById('page-' + t);
+        entry.active = !!(el && el.classList.contains('active'));
+        entry.children = el ? el.querySelectorAll('*').length : -1;
+      } catch (e) {
+        entry.err = String((e && e.message) || e);
+      }
+      out.push(entry);
+    }
+    return JSON.stringify(out);
+  })()`);
+  const list = JSON.parse(r);
+  assert.equal(list.length, 6, '六个 tab 都应被访问');
+  list.forEach(function (x) {
+    assert.ok(!x.err, '切换到 ' + x.tab + ' 抛错: ' + x.err);
+    assert.ok(x.active, x.tab + ' 页应处于 active 状态');
+    assert.ok(x.children > 5, x.tab + ' 页应渲染出内容, 实际 ' + x.children + ' 个节点');
+  });
+  page.assertNoPageErrors();
+  // switchTab 把各页渲染放在 setTimeout 里且 catch 只 console.error —— 这类失败
+  // 既不进 exceptionThrown 也不弹窗, 用户只看到空白页, 所以必须断言 console.error
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -1178,6 +1217,7 @@ const canvasExportFailureKeepsOpen = async (page) => {
 
 const CASES = [
   ['冒烟: 页面加载', smoke],
+  ['所有 tab 都能渲染', allTabsRender],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
   ['生成结果逐张入库', perImagePersist, {
     mock: buildMock({ handlers: { httpRequest: `(function(){ reply(id, { status: 200, headers: {}, body: JSON.stringify({ output: [{ type: 'image_generation_call', result: 'QUJD' }] }) }); })()` } }),

@@ -117,6 +117,9 @@ class Page {
     this._id = 0;
     this._pending = new Map();
     this.errors = [];
+    // 被代码显式 catch 后只 console.error 的异常(例如 switchTab 的渲染回调):
+    // 不进 exceptionThrown, 但用户看到的是空白页, 必须能被断言抓住
+    this.consoleErrors = [];
     ws.addEventListener('message', (ev) => {
       let m;
       try { m = JSON.parse(ev.data); } catch { return; }
@@ -129,6 +132,14 @@ class Page {
       if (m.method === 'Runtime.exceptionThrown') {
         const d = m.params && m.params.exceptionDetails;
         this.errors.push((d && d.exception && d.exception.description) || (d && d.text) || '未知异常');
+      }
+      if (m.method === 'Runtime.consoleAPICalled' && m.params && m.params.type === 'error') {
+        const args = (m.params.args || []).map((a) => {
+          if (a.value !== undefined) return String(a.value);
+          if (a.description) return a.description;
+          return a.type || '';
+        }).join(' ');
+        this.consoleErrors.push(args || '(empty console.error)');
       }
     });
   }
@@ -199,6 +210,11 @@ class Page {
   /** 断言期间没有未捕获的页面异常 */
   assertNoPageErrors() {
     if (this.errors.length) throw new Error('页面有未捕获异常: ' + this.errors.join(' | '));
+  }
+
+  /** 断言期间没有 console.error(抓那些被 try/catch 吞掉、只打日志的失败) */
+  assertNoConsoleErrors() {
+    if (this.consoleErrors.length) throw new Error('页面有 console.error: ' + this.consoleErrors.join(' | '));
   }
 
   close() {
@@ -425,6 +441,7 @@ async function runAll(cases) {
         if (opts.viewport) await page.viewport(...opts.viewport);
         else await page.viewport(390, 844, 1);
         page.errors.length = 0;
+        page.consoleErrors.length = 0;
         await page.goto('/case-' + i + '/index.html');
         await fn(page, { dir: caseDir, baseUrl: `http://127.0.0.1:${httpPort}` });
         console.log(`[通过] ${name} (${Date.now() - t0}ms)`);

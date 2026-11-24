@@ -1894,7 +1894,13 @@ function switchTab(page) {
       if (page === 'refhistory') renderRefHistory();
       if (page === 'prompts') renderPrompts();
       if (page === 'generate') loadImageModels();
-    } catch (e) { console.error('switchTab render error', e); }
+    } catch (e) {
+      console.error('switchTab render error', e);
+      // 只打日志的话用户看到的就是一块空白页, 分不清是没数据还是渲染失败
+      if (typeof showToast === 'function') {
+        showToast('页面渲染失败: ' + ((e && e.message) || '未知错误'), 'error');
+      }
+    }
   }, 0);
 }
 
