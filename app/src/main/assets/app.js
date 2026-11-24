@@ -5470,8 +5470,8 @@ async function reuseHistoryItem(ts) {
   // 视频记录必须先把任务类型切到 video, 否则下面的模型回落会把它换成图像模型
   const wantTask = item.kind === 'video' ? 'video' : 'image';
   if (wantTask !== state.taskType) setTaskType(wantTask, false);
-  // 视频参数: 必须在 setTaskType 之后写回(切任务类型会重置 state.video)。
-  // 老记录没有这些字段 → 保持用户当前设置, 不强行覆盖。
+  // 视频参数: 放在 setTaskType 之后写回, 保证先切任务类型再落参数的顺序语义
+  // (切类型会重算模型与参数面板)。老记录没有这些字段 → 保持用户当前设置, 不强行覆盖。
   if (item.videoRatio) state.video.ratio = item.videoRatio;
   if (item.videoDuration !== undefined && item.videoDuration !== null && item.videoDuration !== '') {
     state.video.duration = String(item.videoDuration);
