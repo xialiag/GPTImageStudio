@@ -24,6 +24,7 @@ const smoke = async (page) => {
   assert.ok(r.state, 'state 应已初始化');
   assert.ok(r.app, '页面应有 #app 根节点');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 2. 渲染必须用图片自身的 mime, 不是当前设置 ----------
@@ -44,6 +45,7 @@ const mimeNotFromCurrentFormat = async (page) => {
   assert.ok(x.usesOwnMime, '应使用图片自身的 mime(image/png)');
   assert.ok(!x.usesCurrentFormat, '不应使用当前设置的 webp');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 3. 生成结果逐张入库(中途被杀不丢已完成) ----------
@@ -70,6 +72,7 @@ const perImagePersist = async (page) => {
   const x = JSON.parse(r);
   assert.equal(x.midway, 2, '第 3 张挂起时, 前 2 张应已入库');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 4. 历史「填入」不覆盖用户已选的参考图 ----------
@@ -91,6 +94,7 @@ const reuseKeepsRefs = async (page) => {
   assert.equal(x.count, 2, '复用文生图记录后参考图数量应保持 2');
   assert.equal(x.first, 'mine1.png', '首张参考图应保持用户原来那张');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 5. 被污染的枚举值必须收敛(非法值不能发给上游) ----------
@@ -116,6 +120,7 @@ const pollutedEnumClamp = async (page) => {
   assert.equal(x.background, 'auto', 'background 非法值应收敛为 auto');
   assert.equal(x.size, '1024x1024', 'size 非法值应收敛为默认');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 6. 畸形 localStorage 不能让页面白屏 ----------
@@ -147,6 +152,7 @@ const malformedStorageNoBlank = async (page) => {
   assert.equal(x.sizes, 1, '畸形 customSize 应被过滤');
   assert.ok(x.rendered, '页面必须正常渲染(不能白屏)');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 7. 恶意 id/文件名不能注入到 HTML 属性 ----------
@@ -172,6 +178,7 @@ const noHtmlInjection = async (page) => {
   assert.ok(!x.pwned, '不能通过 url 注入 onerror');
   assert.equal(x.attrs, ['src', 'alt', 'loading'], 'img 只应有 src/alt/loading 三个属性');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 8. 缩略图尺寸跟随 devicePixelRatio ----------
@@ -187,6 +194,7 @@ const thumbFollowsDpr = async (page) => {
   assert.equal(x.dpr, 2.75, '测试视口 dpr 应为 2.75');
   assert.equal(x.expected, 495, 'dpr 2.75 时缩略图长边应为 495');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 9. 「变体」复现原参数且换种子 ----------
@@ -228,6 +236,7 @@ const variantKeepsParams = async (page) => {
   assert.equal(x.seed, '', '变体的 seed 必须清空(否则不是变体)');
   assert.equal(x.seedInput, '', 'seedInput 也必须清空, 否则会被 syncLiveInputs 顶回来');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 10. 参考图历史批量删除 ----------
@@ -256,6 +265,7 @@ const batchDeleteRefHistory = async (page) => {
   assert.equal(x.checks, 6, '管理态应给每张渲染勾选圈');
   assert.equal(x.after, 2, '删 4 张后应剩 2 张');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 11. 视频历史的 src 必须是可加载的 file:// ----------
@@ -277,6 +287,7 @@ const videoSrcIsPlayable = async (page) => {
   assert.equal(srcs[0], 'file:///storage/x/a.mp4', '落盘视频必须用 file:// 前缀(修复前是空串, 完全播不了)');
   assert.equal(srcs[1], 'https://cdn/b.mp4', '只有外链时才用 url');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 12. 历史按模型筛选 ----------
@@ -304,6 +315,7 @@ const historyModelFilter = async (page) => {
   assert.equal(x.only, 2, '筛选 gpt-image-1 后应只剩 2 条');
   assert.equal(x.all, 3, '取消筛选后应恢复 3 条');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -318,6 +330,7 @@ const paramSpecConsistency = async (page) => {
   const x = JSON.parse(r);
   assert.equal(x.actual, x.expected, 'snapshotGenParams 的键必须与 GEN_PARAM_KEYS+VIDEO_PARAM_MAP 完全一致');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 14. 工作区往返: 参数/参考图/蒙版都要正确保存与恢复 ----------
@@ -365,6 +378,7 @@ const workspaceRoundTrip = async (page) => {
   assert.equal(x.refs, 1, '参考图应恢复');
   assert.ok(x.maskCleared, '蒙版不应随工作区恢复(属于一次性编辑状态)');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -413,6 +427,7 @@ const dataLayerStandalone = async (page) => {
   assert.equal(x.outputCompression, '55', '数据层应读回压缩率');
   assert.equal(x.promptHistory, ['p1', 'p2', 'p3'], '数据层应读回历史提示词');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 16. 渲染层幂等且覆盖所有输入框 ----------
@@ -449,6 +464,7 @@ const renderLayerIdempotent = async (page) => {
   assert.equal(x.nActive, '4', '张数 pill 应高亮');
   assert.equal(x.styleActive, 'vivid', '风格 pill 应高亮');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -513,6 +529,7 @@ const xssAllRenderPaths = async (page) => {
   const out = JSON.parse(r);
   assert.equal(out.found, [], '所有渲染路径都必须转义用户数据: ' + JSON.stringify(out.found));
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -550,6 +567,7 @@ const batchGridFileNameInjection = async (page) => {
   assert.ok(!x.nameHasRawQuote, '文件名在标签体内也不应保留未转义的引号');
   assert.equal(x.files, 1, '文件应正常加入');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -605,6 +623,7 @@ const e2eGenerateSuccess = async (page) => {
   assert.equal(x.histItem.savedPath, '/files/x.png', '历史应记录落盘路径');
   assert.ok(!x.histItem.hasB64, '已落盘的记录不应再存 base64(省配额)');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 20. 生成失败: 不入库 + 给出可操作提示 ----------
@@ -641,6 +660,9 @@ const e2eGenerateFailure = async (page) => {
   assert.match(all, /API Key/, '提示应指向 API Key 问题(而不是只贴 invalid_api_key)');
   assert.match(all, /设置页/, '提示应告诉用户下一步动作');
   page.assertNoPageErrors();
+  // 失败链路: 错误必须被记录(console.error 也是排查入口), 但不该有未捕获异常
+  assert.ok(page.consoleErrors.some(function (m) { return /Generate error/.test(m); }),
+    '生成失败应被记录, 实际 consoleErrors=' + JSON.stringify(page.consoleErrors));
 };
 
 
@@ -679,6 +701,7 @@ const deleteUndo = async (page) => {
   assert.equal(x.fileDeleted, 0, '撤销窗口内不能删文件(否则撤销回来也没有图)');
   assert.equal(x.domCount, 2, '撤销后 UI 应重新渲染 2 张卡片');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 22. 撤销窗口结束后文件真的被删 ----------
@@ -704,6 +727,7 @@ const deleteCommitsAfterWindow = async (page) => {
   assert.equal(x.histCount, 0, '历史应保持已删除');
   assert.equal(x.deleted, ['/f/del.png', '/f/ref.png'], '窗口结束后应删掉主图与参考原图两个文件');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -743,6 +767,7 @@ const refDeleteUndo = async (page) => {
   assert.equal(x.fileDeleted, 0, '撤销窗口内不能删文件');
   assert.equal(x.domCount, 3, '撤销后 UI 应重新渲染 3 张');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 24. 参考图撤销窗口结束后文件真的被删 ----------
@@ -766,6 +791,7 @@ const refDeleteCommits = async (page) => {
   assert.equal(x.count, 0, '历史应保持已删除');
   assert.equal(x.deleted, ['/f/only.png'], '窗口结束后应真正删文件');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -803,6 +829,7 @@ const batchOverflowHint = async (page) => {
   assert.ok(x.toasts.some(m => /超出/.test(m)),
     '必须提示超出部分已被跳过, 实际提示: ' + JSON.stringify(x.toasts));
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -830,6 +857,7 @@ const videoHistoryRestoresParams = async (page) => {
   assert.equal(String(x.video.duration), '8', '时长应恢复为历史里的 8, 实际 ' + x.video.duration);
   assert.equal(String(x.video.fps), '24', 'fps 应恢复为历史里的 24, 实际 ' + x.video.fps);
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -860,6 +888,7 @@ const modelsRaceGuard = async (page) => {
   assert.equal(x.models, ['new-x'],
     '慢的旧响应不能覆盖新配置的模型列表, 实际 ' + JSON.stringify(x.models));
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -906,6 +935,7 @@ const batchRunAll = async (page) => {
   assert.equal(x.refs, ['keep.png'], '批处理结束后必须还原用户已选的参考图, 实际 ' + JSON.stringify(x.refs));
   assert.equal(x.refB64, 'AAAA', '还原时 refImageB64 也要一起恢复, 实际 ' + x.refB64);
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -942,6 +972,7 @@ const allTabsRender = async (page) => {
     assert.ok(x.children > 5, x.tab + ' 页应渲染出内容, 实际 ' + x.children + ' 个节点');
   });
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
   // switchTab 把各页渲染放在 setTimeout 里且 catch 只 console.error —— 这类失败
   // 既不进 exceptionThrown 也不弹窗, 用户只看到空白页, 所以必须断言 console.error
   page.assertNoConsoleErrors();
@@ -973,6 +1004,7 @@ const canvasMaskNullWhenEmpty = async (page) => {
   assert.ok(x.maskIsNull, '没画笔迹时 mask 必须是 null(不能返回全透明图)');
   assert.ok(x.closed, '保存成功后编辑器应关闭');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 // ---------- 26. 画布: 画一笔后 mask 是"白=编辑区域"且只覆盖笔迹 ----------
@@ -1035,6 +1067,7 @@ const canvasMaskSemantics = async (page) => {
   assert.ok(x.transparent > 0, '未画区域应是透明');
   assert.equal(x.other, 0, 'mask 只应有纯白与全透明两种像素(不能有半透明脏边)');
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -1092,6 +1125,7 @@ const canvasUndoKeepsMask = async (page) => {
   assert.ok(!x.err, '撤销后蒙版不应消失: ' + r);
   assert.ok(x.white > 0, '撤销第二笔后第一笔的笔迹必须还在, 实际白色像素=' + x.white);
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 
@@ -1181,6 +1215,7 @@ const canvasRotateKeepsMaskAligned = async (page) => {
   assert.ok(Math.abs(any - bnx) < 0.12,
     `旋转后纵向位置应约为 nx=${bnx.toFixed(2)}, 实际 ${any.toFixed(2)} | raw=${r}`);
   page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
 };
 
 const canvasExportFailureKeepsOpen = async (page) => {
@@ -1213,6 +1248,9 @@ const canvasExportFailureKeepsOpen = async (page) => {
   assert.ok(x.closedAfterRetry, '恢复后重试保存应成功并关闭');
   assert.equal(x.savedCount, 1, '失败那次不应触发 onSave 回调');
   page.assertNoPageErrors();
+  // 失败链路: 导出失败必须被记录, 且画布保持打开(用户可重试)
+  assert.ok(page.consoleErrors.some(function (m) { return /export error/.test(m); }),
+    '导出失败应被记录, 实际 consoleErrors=' + JSON.stringify(page.consoleErrors));
 };
 
 const CASES = [
