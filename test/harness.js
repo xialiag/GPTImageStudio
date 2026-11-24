@@ -372,19 +372,27 @@ async function runAll(cases) {
     try { chrome.kill('SIGKILL'); } catch {}
   };
   try {
-    const port = await freePort();
-    chrome = spawn(chromeBin, [
-      '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
-      '--autoplay-policy=no-user-gesture-required',
-      '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
-      '--disable-renderer-backgrounding',
-      // 109+ 的 intensive throttling: 不可见页面 5 分钟后 timer 每次至少等 1 分钟,
-      // 表现为"内部只等 700ms 的用例跑 15s"。flag + CDP 双管齐下。
-      '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
-      `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`, 'about:blank',
-    ], { stdio: 'ignore', detached: true });
-
-    if (!(await waitPort(port, 10000))) throw new Error('chromium CDP 端口未就绪');
+    // 偶发 EADDRINUSE / 启动失败: 换端口重试一次
+    let port = 0;
+    let ready = false;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      port = await freePort();
+      chrome = spawn(chromeBin, [
+        '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+        '--autoplay-policy=no-user-gesture-required',
+        '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
+        '--disable-renderer-backgrounding',
+        // 109+ 的 intensive throttling: 不可见页面 5 分钟后 timer 每次至少等 1 分钟,
+        // 表现为"内部只等 700ms 的用例跑 15s"。flag + CDP 双管齐下。
+        '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
+        `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`, 'about:blank',
+      ], { stdio: 'ignore', detached: true });
+      ready = await waitPort(port, 10000) && chrome.exitCode === null;
+      if (ready) break;
+      killChromeTree();
+      await sleep(300);
+    }
+    if (!ready) throw new Error('chromium CDP 端口未就绪(已重试)');
     let target = null;
     for (let i = 0; i < 30 && !target; i++) {
       try {

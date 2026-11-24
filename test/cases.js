@@ -919,6 +919,95 @@ const canvasUndoKeepsMask = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 29. 画布: 旋转 90° 后蒙版必须跟着旋转(尺寸互换 + 笔迹落在对应位置) ----------
+// rotateImage/flipImage 都走 transformMask 做整数像素 drawImage 变换。
+// 如果蒙版没跟着转, 用户在图生图里框的局部区域就整体错位了 —— 而且导出的
+// mask 尺寸还是旧的, 上游会直接报尺寸不匹配。这里用"左侧中部画一笔"验证:
+// 顺时针转 90° 后笔迹应当出现在新图(宽=原高)的上中部。
+const canvasRotateKeepsMaskAligned = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    async function analyze(b64){
+      if (!b64) return null;
+      var im = new Image();
+      await new Promise(function(res, rej){ im.onload = res; im.onerror = rej; im.src = b64; });
+      var c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight;
+      var g = c.getContext('2d'); g.drawImage(im, 0, 0);
+      var d = g.getImageData(0, 0, c.width, c.height).data;
+      var minx = 1e9, maxx = -1, miny = 1e9, maxy = -1, n = 0;
+      for (var y = 0; y < c.height; y++) for (var x = 0; x < c.width; x++) {
+        if (d[(y * c.width + x) * 4 + 3] > 128) {
+          n++;
+          if (x < minx) minx = x; if (x > maxx) maxx = x;
+          if (y < miny) miny = y; if (y > maxy) maxy = y;
+        }
+      }
+      return { w: c.width, h: c.height, n: n, cx: n ? (minx + maxx) / 2 : -1, cy: n ? (miny + maxy) / 2 : -1, box: [minx, miny, maxx, maxy] };
+    }
+    var srcCanvas = document.createElement('canvas'); srcCanvas.width = 100; srcCanvas.height = 80;
+    var sg = srcCanvas.getContext('2d'); sg.fillStyle = '#ffffff'; sg.fillRect(0, 0, 100, 80);
+    var src = srcCanvas.toDataURL('image/png');
+
+    async function session(doRotate){
+      var got = null;
+      window.CanvasEditor.open(src, function(b64, maskB64){ got = maskB64; });
+      await sleep(700);
+      var ov = document.getElementById('ce-overlay');
+      var stage = ov.querySelector('#ce-stage');
+      stage.setPointerCapture = function(){};
+      stage.releasePointerCapture = function(){};
+      var r0 = stage.getBoundingClientRect();
+      var cx = r0.left + r0.width / 2, cy = r0.top + r0.height / 2;
+      function pe(type, x, y){
+        stage.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true, pointerId: 1, isPrimary: true, buttons: 1 }));
+      }
+      // 竖直长笔画: 位置任意(断言用归一化映射, 不依赖屏幕坐标与图片显示矩形)
+      pe('pointerdown', cx - 30, cy - 45); pe('pointermove', cx - 30, cy + 45); pe('pointerup', cx - 30, cy + 45);
+      await sleep(300);
+      if (doRotate) {
+        // 旋转按钮只在"变换"面板打开时才渲染
+        ov.querySelector('#ce-transformBtn').click();
+        await sleep(200);
+        var btn = null;
+        var all = ov.querySelectorAll('button');
+        for (var i = 0; i < all.length; i++) if (!btn && /旋转90/.test(all[i].textContent)) btn = all[i];
+        if (!btn) return { err: 'no-rotate-btn' };
+        btn.click();
+        await sleep(500);
+      }
+      ov.querySelector('#ce-saveBtn').click();
+      await sleep(700);
+      return await analyze(got);
+    }
+    var b1 = await session(false);
+    var b2 = await session(false);
+    var after = await session(true);
+    return JSON.stringify({ b1: b1, b2: b2, after: after });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.b1 && x.b2 && x.after && !x.err, '会话都应导出蒙版: ' + r);
+  // open() 必须幂等: fitView 曾跑在 renderContext 之前(工具栏还没渲染), 首次打开时
+  // stage 高度按 734 算而不是 615, 图片整体偏下 ~60px, 笔迹坐标随之偏移。
+  assert.equal(x.b1.box.join(','), x.b2.box.join(','),
+    '两次相同操作的蒙版应完全一致(open 幂等): ' + JSON.stringify({ b1: x.b1, b2: x.b2 }));
+  const before = x.b1;
+  assert.equal(before.w, 100, '旋转前蒙版宽应为原图宽');
+  assert.equal(before.h, 80, '旋转前蒙版高应为原图高');
+  assert.equal(x.after.w, 80, '旋转后蒙版宽应等于原图高');
+  assert.equal(x.after.h, 100, '旋转后蒙版高应等于原图宽');
+  assert.ok(before.n > 0 && x.after.n > 0, '两次都应有笔迹');
+  // 顺时针 90°: 归一化坐标 (nx, ny) -> (1 - ny, nx)
+  const bnx = before.cx / before.w, bny = before.cy / before.h;
+  const anx = x.after.cx / x.after.w, any = x.after.cy / x.after.h;
+  assert.ok(Math.abs(anx - (1 - bny)) < 0.12,
+    `旋转后横向位置应约为 1-ny=${(1 - bny).toFixed(2)}, 实际 ${anx.toFixed(2)} | raw=${r}`);
+  assert.ok(Math.abs(any - bnx) < 0.12,
+    `旋转后纵向位置应约为 nx=${bnx.toFixed(2)}, 实际 ${any.toFixed(2)} | raw=${r}`);
+  page.assertNoPageErrors();
+};
+
 const canvasExportFailureKeepsOpen = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -1021,6 +1110,7 @@ const CASES = [
   ['画布: 无蒙版导出 null', canvasMaskNullWhenEmpty],
   ['画布: 蒙版白=编辑区域语义', canvasMaskSemantics],
   ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
+  ['画布: 旋转后蒙版跟随', canvasRotateKeepsMaskAligned],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [

@@ -1069,12 +1069,15 @@
       S.image = img;
       S.mask = makeMaskCanvas();
       els.overlay.style.display = 'flex';
-      resizeCanvas();
-      fitView();
-      updateHistoryBtns();
+      // 顺序很重要: renderContext() 会改变底部工具栏的高度, 进而改变
+      // #ce-stage 的 flex 剩余高度。先 fitView() 再 renderContext() 会用旧高度
+      // 计算视图, 首次打开画布时图片整体偏下约 60px(表现为笔迹坐标偏移)。
       els.title.textContent = '画板编辑器';
       els.bottom.querySelectorAll('.ce-tool[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === 'brush'));
       renderContext();
+      resizeCanvas();
+      fitView();
+      updateHistoryBtns();
       render();
     };
     img.onerror = () => {
@@ -1090,6 +1093,18 @@
     /** 是否正在显示(供返回键判断) */
     isOpen() {
       return !!(els && els.overlay && els.overlay.style.display !== 'none' && els.overlay.style.display !== '');
+    },
+    /** 只读状态快照(测试用: 验证视图/画笔尺寸, 不暴露可变引用) */
+    debugSnapshot() {
+      if (!S) return null;
+      return {
+        view: { scale: S.view.scale, tx: S.view.tx, ty: S.view.ty },
+        brush: S.brushSize,
+        maskSize: [S.mask.width, S.mask.height],
+        baseSize: [S.base.width, S.base.height],
+        canvasCSS: [els.canvas.clientWidth, els.canvas.clientHeight],
+        stageCSS: [els.stage.clientWidth, els.stage.clientHeight],
+      };
     },
   };
 })();
