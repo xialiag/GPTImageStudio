@@ -832,6 +832,36 @@ const videoHistoryRestoresParams = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 32. 模型列表: 切配置时慢的旧响应不能覆盖新配置 ----------
+// fetchModels 一拿到数据就直接写 state.imageModels/videoModels/modelMeta, 没有校验
+// "响应回来时配置是否还是发起时的那个"。快速切换配置时, 上一个 baseUrl 的慢响应
+// 会把新配置的列表整个盖掉 —— 下拉里显示的是别家的模型, 选中后上游 404。
+const modelsRaceGuard = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    // 第 1 次 /models: 800ms 后才回(旧配置); 之后立即回(新配置)
+    window.__reqN = 0;
+    state.baseUrl = 'https://old.ai';
+    state.apiKey = 'k-old';
+    state._modelsKey = '';
+    var p1 = loadImageModels();
+    await new Promise(function(r){ setTimeout(r, 120); });
+    state.baseUrl = 'https://new.ai';
+    state.apiKey = 'k-new';
+    state._modelsKey = '';
+    await loadImageModels();
+    await p1;
+    await new Promise(function(r){ setTimeout(r, 300); });
+    return JSON.stringify({ models: state.imageModels.slice(), reqN: window.__reqN });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.reqN >= 2, '应发出至少两次模型列表请求, 实际 ' + x.reqN);
+  assert.equal(x.models, ['new-x'],
+    '慢的旧响应不能覆盖新配置的模型列表, 实际 ' + JSON.stringify(x.models));
+  page.assertNoPageErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -1126,6 +1156,17 @@ const CASES = [
     mock: buildMock({ refHistory: Array.from({ length: 6 }, (_, i) => ({ savedPath: '/f/r' + i + '.png', name: 'r' + i, mime: 'image/png', ts: i })) }),
   }],
   ['视频历史复用恢复参数', videoHistoryRestoresParams],
+  ['模型列表: 切配置旧响应不覆盖', modelsRaceGuard, {
+    mock: buildMock({ handlers: { httpRequest: `(function(){
+      window.__reqN = (window.__reqN || 0) + 1;
+      var n = window.__reqN;
+      var body = n === 1
+        ? JSON.stringify({ data: [{ id: 'old-a', model_type: '\u56fe\u50cf' }, { id: 'old-b', model_type: '\u56fe\u50cf' }] })
+        : JSON.stringify({ data: [{ id: 'new-x', model_type: '\u56fe\u50cf' }] });
+      if (n === 1) setTimeout(function(){ reply(id, { status: 200, headers: {}, body: body }); }, 800);
+      else reply(id, { status: 200, headers: {}, body: body });
+    })()` } }),
+  }],
   ['视频历史 src 可播放', videoSrcIsPlayable, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'v1', kind: 'video', model: 'm', savedPath: '/storage/x/a.mp4', format: 'mp4', mime: 'video/mp4' },

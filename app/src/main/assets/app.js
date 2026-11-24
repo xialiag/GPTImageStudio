@@ -787,7 +787,7 @@ function driverOf(m) {
 }
 
 // 从 API 拉取模型列表: 保留元数据, 分类后填充 imageModels/videoModels/modelMeta
-async function fetchModels(baseUrl, apiKey) {
+async function fetchModels(baseUrl, apiKey, isCurrent) {
   if (!apiKey) return [];
   try {
     const resp = await apiRequest(apiUrl(baseUrl, '/models'), 'GET', {
@@ -800,6 +800,9 @@ async function fetchModels(baseUrl, apiKey) {
         supported_endpoint_types: m.supported_endpoint_types || [],
         tags: m.tags || '',
       })).filter(m => m.id);
+      // 拉取期间用户可能已切换配置: 慢的旧响应不能覆盖新配置的模型列表/modelMeta,
+      // 否则下拉里显示的是别家的模型, 选中后上游直接 404(model not found)
+      if (typeof isCurrent === 'function' && !isCurrent()) return metas;
       const img = [], vid = [];
       metas.forEach(m => {
         const t = classifyModelMeta(m);
@@ -1160,12 +1163,18 @@ async function loadImageModels() {
     return;
   }
   state._modelsKey = key;
+  const stillCurrent = function () {
+    return ((state.baseUrl || '') + '|' + (state.apiKey || '')) === key;
+  };
   try {
-    await fetchModels(state.baseUrl, state.apiKey);
+    await fetchModels(state.baseUrl, state.apiKey, stillCurrent);
   } catch (e) {
-    // 失败必须清掉缓存键: 否则 key 已记录, 下次进入直接走缓存分支, 永远停在一个空/旧的列表上
-    state._modelsKey = '';
-    showToast(e.message || '模型列表获取失败', 'error');
+    // 失败必须清掉缓存键: 否则 key 已记录, 下次进入直接走缓存分支, 永远停在一个空/旧的列表上。
+    // 但只有"当前配置"的失败才清 —— 旧配置的失败不能把新配置刚记下的 key 抹掉。
+    if (stillCurrent()) {
+      state._modelsKey = '';
+      showToast(e.message || '模型列表获取失败', 'error');
+    }
   }
   ensureModelUsable();
   renderImageModelMenu();
@@ -1246,21 +1255,33 @@ function closeLlmModelMenu() {
 
 // 加载 LLM 模型 (LLM API)
 async function loadLlmModels() {
+  const llmKey = (state.llmBaseUrl || '') + '|' + (state.llmApiKey || '');
+  const llmCurrent = function () {
+    return ((state.llmBaseUrl || '') + '|' + (state.llmApiKey || '')) === llmKey;
+  };
   try {
-    state.llmModels = await fetchModels(state.llmBaseUrl, state.llmApiKey);
+    const metas = await fetchModels(state.llmBaseUrl, state.llmApiKey, llmCurrent);
+    if (!llmCurrent()) return;   // 过期响应: 别覆盖新配置的列表
+    state.llmModels = metas;
   } catch (e) {
     // 不弹 toast: LLM 模型是辅助功能, 配置没填好时静默失败即可(仅日志)
-    state.llmModels = [];
+    if (llmCurrent()) state.llmModels = [];
     try { jsLog('W', 'Llm', 'LLM 模型加载失败: ' + (e && e.message)); } catch (_) {}
   }
 }
 
 // ===== 视觉模型下拉 (自动探测) =====
 async function loadVisionModels() {
+  const visKey = (state.visionBaseUrl || '') + '|' + (state.visionApiKey || '');
+  const visCurrent = function () {
+    return ((state.visionBaseUrl || '') + '|' + (state.visionApiKey || '')) === visKey;
+  };
   try {
-    state.visionModels = await fetchModels(state.visionBaseUrl, state.visionApiKey);
+    const metas = await fetchModels(state.visionBaseUrl, state.visionApiKey, visCurrent);
+    if (!visCurrent()) return;
+    state.visionModels = metas;
   } catch (e) {
-    state.visionModels = [];
+    if (visCurrent()) state.visionModels = [];
     try { jsLog('W', 'Vision', '视觉模型加载失败: ' + (e && e.message)); } catch (_) {}
   }
 }
