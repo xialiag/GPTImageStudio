@@ -978,6 +978,35 @@ const allTabsRender = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 35. 再次切回历史页不应重新读盘 ----------
+// _refThumbCache 的 key 是图片内容指纹, 而切页重建 DOM 时手里只有 path —— 按指纹查不到,
+// 于是每次切回都要先把 3.2MB 原图读一遍(真机 171ms/张)才发现缩略图早就在缓存里。
+// 补了 path → 缩略图 的缓存之后, 第二次进入应该一次桥调用都不发。
+const historyNoReread = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    window.__reads = 0;
+    switchTab('history');
+    await sleep(2600);
+    var first = window.__reads;
+    switchTab('generate');
+    await sleep(300);
+    switchTab('history');
+    await sleep(1500);
+    var second = window.__reads;
+    return JSON.stringify({ first: first, second: second, pathCache: _pathThumbCache.size });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.first > 0, '首次进入应发生读盘调用, 实际 ' + x.first);
+  assert.ok(x.pathCache > 0, '首次加载后应填充 path 缩略图缓存, 实际 ' + x.pathCache);
+  assert.equal(x.second, x.first,
+    '第二次进入历史页不应再读盘(首次 ' + x.first + ' 次, 之后再读 ' + (x.second - x.first) + ' 次)');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -1342,6 +1371,15 @@ const CASES = [
   ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
   ['画布: 旋转后蒙版跟随', canvasRotateKeepsMaskAligned],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
+  ['再次切回历史页不重读', historyNoReread, {
+    mock: buildMock({
+      history: Array.from({ length: 8 }, function (_, i) {
+        return { timestamp: i + 1, prompt: 'p' + i, model: 'gpt-image-1', savedPath: '/f/h' + i + '.png', format: 'png', mime: 'image/png' };
+      }),
+      // 统计读图次数: 用例断言第二次进入历史页时这个计数不再增长
+      handlers: { readSavedFileAsync: "(function(){ window.__reads = (window.__reads || 0) + 1; reply(id, { result: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }); })()" },
+    }),
+  }],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },

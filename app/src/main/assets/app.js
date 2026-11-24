@@ -2774,6 +2774,19 @@ function removeRefImage(idx) {
 /** 生成参考图缩略图(<=200px 边长): 列表里显示原图 base64 会让 6 张图占十几 MB DOM,
  *  且每次重渲染都重新解码。缩略图只有几十 KB。失败时回退原图。 */
 const _refThumbCache = new Map();   // b64 前 64 字符 → dataURL
+// path → 缩略图 dataURL。_refThumbCache 的 key 是图片内容指纹, 而切页重建 DOM 时手里
+// 只有 path, 按内容指纹查不到 → 每次切回历史页都会先把 3.2MB 原图读一遍(~171ms/张)
+// 才发现缩略图其实早就有, 这是"每次切历史页都要重新加载"的直接原因。
+const _pathThumbCache = new Map();
+const _PATH_THUMB_MAX = 200;
+function _pathThumbSet(path, url) {
+  if (!path || typeof url !== 'string' || !url) return;
+  if (_pathThumbCache.has(path)) _pathThumbCache.delete(path);   // 命中即移到队尾(近似 LRU)
+  _pathThumbCache.set(path, url);
+  while (_pathThumbCache.size > _PATH_THUMB_MAX) {
+    _pathThumbCache.delete(_pathThumbCache.keys().next().value);
+  }
+}
 function makeRefThumb(b64, mime, cb) {
   // 支持传入完整 dataURL(路径读图的结果)或纯 base64
   const B = b64 || '';
@@ -5198,6 +5211,7 @@ function _histPump() {
         else if (read && job.img && job.img.isConnected) {
           // 历史卡片只需小图: 直接放 3MB 原图会让每张解码后常驻十几 MB 位图
           makeRefThumb(read, 'image/png', function (thumb) {
+            if (thumb) _pathThumbSet(job.path, thumb);
             if (job.img && job.img.isConnected) job.img.src = thumb || read;
           });
         }
@@ -5228,6 +5242,11 @@ function _ensureHistObserver() {
 // onLoaded(read): 自定义渲染回调; 不传则直接填 img.src
 function lazyLoadImage(el, path, img, onLoaded) {
   if (!path || !el) return;
+  // 只有图片卡片能用缩略图: 视频卡片的 onLoaded 要拿到原图去做封面/播放
+  if (!onLoaded && img) {
+    const thumb = _pathThumbCache.get(path);
+    if (thumb) { img.src = thumb; return; }
+  }
   const cached = _fileImageCache.get(path);
   if (cached) { onLoaded ? onLoaded(cached) : (img && (img.src = cached)); return; }
   el.dataset.imgPath = path;
