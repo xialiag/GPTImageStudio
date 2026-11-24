@@ -5142,17 +5142,21 @@ const _histImgIO = { active: 0, queue: [], io: null };
 let _histPumpPaused = false;
 let _histScrollTimer = null;
 function _watchHistoryScroll() {
-  const box = document.getElementById('page-history');
-  if (!box || box._histBound) return;
-  box._histBound = true;
-  box.addEventListener('scroll', function () {
-    _histPumpPaused = true;
-    if (_histScrollTimer) clearTimeout(_histScrollTimer);
-    _histScrollTimer = setTimeout(function () {
-      _histPumpPaused = false;
-      _histPump();
-    }, 180);
-  }, { passive: true });
+  // 历史页与参考图历史页共用同一个懒加载 pump, 两个滚动容器都要暂停,
+  // 只绑其中一个等于只修一半(参考图历史页滚动照样每张 300ms 地卡)。
+  ['page-history', 'page-refhistory'].forEach(function (id) {
+    const box = document.getElementById(id);
+    if (!box || box._histBound) return;
+    box._histBound = true;
+    box.addEventListener('scroll', function () {
+      _histPumpPaused = true;
+      if (_histScrollTimer) clearTimeout(_histScrollTimer);
+      _histScrollTimer = setTimeout(function () {
+        _histPumpPaused = false;
+        _histPump();
+      }, 180);
+    }, { passive: true });
+  });
 }
 function _histPump() {
   if (_histPumpPaused) return;
