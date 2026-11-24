@@ -4189,6 +4189,9 @@ function historyItemOf(img, prompt, isEdit, paramSnap) {
     n: p.n, negativePrompt: p.negativePrompt,
     background: p.background, moderation: p.moderation,
     inputFidelity: p.inputFidelity, outputCompression: p.outputCompression,
+    // 视频参数(键名沿用 VIDEO_PARAM_MAP 的 videoXxx): 不记的话复用这条视频记录时
+    // 比例/时长/fps 还停在当前值, 生成结果跟当初那条不是一回事
+    videoDuration: p.videoDuration, videoRatio: p.videoRatio, videoFps: p.videoFps,
     timestamp: Date.now(), isEdit: !!isEdit,
   };
 }
@@ -5467,6 +5470,15 @@ async function reuseHistoryItem(ts) {
   // 视频记录必须先把任务类型切到 video, 否则下面的模型回落会把它换成图像模型
   const wantTask = item.kind === 'video' ? 'video' : 'image';
   if (wantTask !== state.taskType) setTaskType(wantTask, false);
+  // 视频参数: 必须在 setTaskType 之后写回(切任务类型会重置 state.video)。
+  // 老记录没有这些字段 → 保持用户当前设置, 不强行覆盖。
+  if (item.videoRatio) state.video.ratio = item.videoRatio;
+  if (item.videoDuration !== undefined && item.videoDuration !== null && item.videoDuration !== '') {
+    state.video.duration = String(item.videoDuration);
+  }
+  if (item.videoFps !== undefined && item.videoFps !== null && item.videoFps !== '') {
+    state.video.fps = String(item.videoFps);
+  }
   if (item.model) state.model = item.model;
   // 模型不在当前分类列表里(中转已下架等) → 回落, 避免发给上游报错
   const usable = state.taskType === 'video' ? state.videoModels : state.imageModels;

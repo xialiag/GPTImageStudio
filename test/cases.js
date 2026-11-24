@@ -805,6 +805,33 @@ const batchOverflowHint = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 31. 视频历史"填入"必须恢复视频参数(比例/时长/fps) ----------
+// historyItemOf 只挑了 size/quality/format/... 这些图像参数, 视频的 ratio/duration/fps
+// 既没落进历史, reuseHistoryItem 也没有回填。用户复用一个视频记录时, 提示词和模型对了,
+// 比例/时长却还是当前值 —— 生成出来的东西跟当初那条记录不是一回事。
+const videoHistoryRestoresParams = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var vm = state.videoModels && state.videoModels.length ? state.videoModels[0] : 'kling-video';
+    localStorage.setItem('gpt_history', JSON.stringify([{
+      timestamp: 7, prompt: 'v', kind: 'video', model: vm,
+      url: 'https://cdn.example/x.mp4', format: 'mp4', mime: 'video/mp4',
+      videoRatio: '9:16', videoDuration: '8', videoFps: '24'
+    }]));
+    state.taskType = 'image';                       // 先切走, 复用时才会触发 setTaskType
+    state.video = { duration: '5', ratio: '16:9', fps: '30' };
+    await reuseHistoryItem(7);
+    return JSON.stringify({ video: state.video, taskType: state.taskType, model: state.model });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.taskType, 'video', '复用视频记录后应切到视频任务');
+  assert.equal(x.video.ratio, '9:16', '比例应恢复为历史里的 9:16, 实际 ' + x.video.ratio);
+  assert.equal(String(x.video.duration), '8', '时长应恢复为历史里的 8, 实际 ' + x.video.duration);
+  assert.equal(String(x.video.fps), '24', 'fps 应恢复为历史里的 24, 实际 ' + x.video.fps);
+  page.assertNoPageErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -1098,6 +1125,7 @@ const CASES = [
   ['参考图批量删除', batchDeleteRefHistory, {
     mock: buildMock({ refHistory: Array.from({ length: 6 }, (_, i) => ({ savedPath: '/f/r' + i + '.png', name: 'r' + i, mime: 'image/png', ts: i })) }),
   }],
+  ['视频历史复用恢复参数', videoHistoryRestoresParams],
   ['视频历史 src 可播放', videoSrcIsPlayable, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'v1', kind: 'video', model: 'm', savedPath: '/storage/x/a.mp4', format: 'mp4', mime: 'video/mp4' },
