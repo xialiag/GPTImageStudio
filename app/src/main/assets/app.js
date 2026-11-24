@@ -2776,39 +2776,60 @@ function makeRefThumb(b64, mime, cb) {
   if (_refThumbCache.has(key)) { cb(_refThumbCache.get(key)); return; }
   const img = new Image();
   const full = isDataUrl ? B : ('data:' + (mime || 'image/png') + ';base64,' + B);
-  img.onload = function () {
-    try {
-      // 缩略图尺寸必须按 devicePixelRatio 算: 固定 200px 在 dpr 2.75 的手机上,
-      // 历史卡片(约 176 CSS px, 需要约 484 物理像素)会被放大 2.4 倍显示 → 明显发糊。
-      // 取"最大显示宽度 × dpr", 上限 512(再大对内存不划算), 下限 200。
-      const dpr = Math.max(1, window.devicePixelRatio || 1);
-      const MAX = Math.min(512, Math.max(200, Math.round(180 * dpr)));
-      const k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
-      const w = Math.max(1, Math.round(img.naturalWidth * k));
-      const h = Math.max(1, Math.round(img.naturalHeight * k));
-      const c = document.createElement('canvas');
-      c.width = w; c.height = h;
-      const ctx = c.getContext('2d');
-      // 缩小图片时开启高质量重采样, 默认的 low 会让细节糊成一片
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, w, h);
-      // webp 同画质体积约为 jpeg 的 60~70%; 不支持时 toDataURL 会返回 png 头, 此时回退 jpeg
-      let url = c.toDataURL('image/webp', 0.85);
-      if (!url || url.indexOf('data:image/webp') !== 0) url = c.toDataURL('image/jpeg', 0.85);
-      // 上限要覆盖历史页条目数(120) + 参考图历史(60), 否则滚动到底再回来缩略图会全部重算
-      // (每张都要重新解码原图再缩放, 是历史页滚动卡顿的主因)。
-      // 注意体积代价: 495px webp 约 60~70KB/张, 200 条约 13MB —— 都是字符串不是位图,
-      // 在 256MB 堆内安全; 位图只在 DOM 中可见的十几张里存在(懒加载 + 浏览器自动淘汰)。
-      if (_refThumbCache.size > 200) {
-        const first = _refThumbCache.keys().next().value;
-        _refThumbCache.delete(first);
-      }
-      _refThumbCache.set(key, url);
-      cb(url);
-    } catch (e) { cb(full); }
+
+  // 临时 Image 的解码位图挂在 img 上, 不清 src/不摘回调就一直不可回收:
+  // 单张 1024x1792 的位图是 7.3MB, 真机实测滚到 42 张时堆已到 496MB,
+  // 滚满 120 张时会把 1078MB 的堆上限顶穿 —— 这是历史页"越滚越卡最后闪退"的直接原因。
+  const releaseImg = function () {
+    try { img.onload = null; img.onerror = null; img.src = ''; } catch (e) {}
   };
-  img.onerror = function () { cb(full); };
+  const put = function (url) {
+    // 上限要覆盖历史页条目数(120) + 参考图历史(60), 否则滚动到底再回来缩略图会全部重算
+    // (每张都要重新解码原图再缩放, 是历史页滚动卡顿的主因)。
+    if (_refThumbCache.size > 200) {
+      const first = _refThumbCache.keys().next().value;
+      const old = _refThumbCache.get(first);
+      // blob: URL 不 revoke 会一直占着底层 Blob(每张约 30KB)
+      if (typeof old === 'string' && old.indexOf('blob:') === 0) {
+        try { URL.revokeObjectURL(old); } catch (e) {}
+      }
+      _refThumbCache.delete(first);
+    }
+    _refThumbCache.set(key, url);
+    releaseImg();
+    cb(url);
+  };
+
+  img.onload = function () {
+    // 缩略图尺寸必须按 devicePixelRatio 算: 固定 200px 在 dpr 2.75 的手机上,
+    // 历史卡片(约 176 CSS px, 需要约 484 物理像素)会被放大 2.4 倍显示 → 明显发糊。
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const MAX = Math.min(512, Math.max(200, Math.round(180 * dpr)));
+    const k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * k));
+    const h = Math.max(1, Math.round(img.naturalHeight * k));
+
+    // 曾经试过 createImageBitmap(img, {resizeWidth}) + OffscreenCanvas.convertToBlob,
+    // 想借浏览器内部线程把解码/缩放到主线程外。实测反而更差: 它要求 img 先完整解码,
+    // 26 张 1024x1792 的位图同时驻留把堆从 10MB 推到 368MB, GC 停顿造出 444ms 的长任务,
+    // 比原来的 127ms 还长。这条路径要成立必须先有 Blob(而不是 dataURL + Image 元素),
+    // 属于桥契约级别的改动, 不在本次范围。保持 canvas 同步路径。
+    (function legacyCanvasThumb() {
+      try {
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        // 缩小图片时开启高质量重采样, 默认的 low 会让细节糊成一片
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, w, h);
+        let url = c.toDataURL('image/webp', 0.85);
+        if (!url || url.indexOf('image/webp') < 0) url = c.toDataURL('image/jpeg', 0.85);
+        put(url);
+      } catch (e) { releaseImg(); cb(full); }
+    })();
+  };
+  img.onerror = function () { releaseImg(); cb(full); };
   img.src = full;
 }
 
@@ -5116,8 +5137,27 @@ function makeVideoPoster(url, cb) {
 // 图片懒加载器: 进入视口 + 全局并发 <=3 才发桥调用
 // 120 张 × 3MB PNG 全量解码常驻会把 WebView 渲染进程内存打爆(闪退) + 主线程连续大图解码(卡顿)
 const _histImgIO = { active: 0, queue: [], io: null };
+// 滚动期间暂停加载: 每张缩略图要读 3MB 盘(约 170ms)再造缩略图, 连续做会把滚动压到 20fps。
+// 滚动停止 180ms 后恢复, 用户体验是"滚动顺滑, 停下后图片逐个补齐"。
+let _histPumpPaused = false;
+let _histScrollTimer = null;
+function _watchHistoryScroll() {
+  const box = document.getElementById('page-history');
+  if (!box || box._histBound) return;
+  box._histBound = true;
+  box.addEventListener('scroll', function () {
+    _histPumpPaused = true;
+    if (_histScrollTimer) clearTimeout(_histScrollTimer);
+    _histScrollTimer = setTimeout(function () {
+      _histPumpPaused = false;
+      _histPump();
+    }, 180);
+  }, { passive: true });
+}
 function _histPump() {
-  while (_histImgIO.active < 3 && _histImgIO.queue.length) {
+  if (_histPumpPaused) return;
+  // 并发 3 -> 2: 每个 job 都是一次大图读盘+解码, 3 个同时收尾会在同一帧堆出长任务
+  while (_histImgIO.active < 2 && _histImgIO.queue.length) {
     const job = _histImgIO.queue.shift();
     _histImgIO.active++;
     // 列表批量加载不走 cachedReadFile: 历史最多 120 张 × 3MB 会把 32MB 的原图缓存瞬间冲满,
@@ -5159,6 +5199,7 @@ function _histPump() {
   }
 }
 function _ensureHistObserver() {
+  _watchHistoryScroll();
   if (_histImgIO.io) return _histImgIO.io;
   _histImgIO.io = new IntersectionObserver(function(entries) {
     entries.forEach(function(en) {
