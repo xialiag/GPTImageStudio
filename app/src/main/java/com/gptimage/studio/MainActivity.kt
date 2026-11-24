@@ -84,7 +84,7 @@ class MainActivity : AppCompatActivity() {
         bridge = ImageBridge(this, webView)
         Logger.init(getExternalFilesDir(null)?.resolve("logs"))
         // 启动调试服务器(设置页可开关)
-        DebugServer.start(this)
+        DebugServer.start(this, webView)
 
         setupWebView()
         onBackPressedDispatcher.addCallback(this, backCallback)

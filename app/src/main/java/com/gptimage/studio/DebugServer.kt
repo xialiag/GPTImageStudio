@@ -26,7 +26,13 @@ object DebugServer {
 
     private val startLock = Any()
 
-    fun start(context: android.content.Context) {
+    @Volatile private var webViewRef: android.webkit.WebView? = null
+
+    fun start(context: android.content.Context, webView: android.webkit.WebView) {
+        // release 版不启动: 日志里有 prompt / API 响应片段 / 图片 base64 片段,
+        // 局域网内任何设备都能直接 GET /logs 拿到。调试能力只给 debug 包。
+        if (!BuildConfig.DEBUG) return
+        webViewRef = webView
         // 幂等: Activity 重建/重复调用会再进来, 旧实现在后台线程里才置 running,
         // 检查与置位之间有窗口 → 两次 start 抢同一端口 (EADDRINUSE)
         synchronized(startLock) {
@@ -57,6 +63,8 @@ object DebugServer {
     }
 
     fun stop() {
+        // 别长期持有 Activity 的 WebView(它持有 Activity 引用, 配置变更/销毁时会泄漏)
+        webViewRef = null
         val ss = synchronized(startLock) {
             running = false
             val s = serverSocket
@@ -85,9 +93,13 @@ object DebugServer {
             val body = when {
                 path == "/json" -> statusJson()
                 path == "/logs" -> logsJson(query)
+                // 真机 DOM/状态诊断: 在 WebView 主线程执行一段 JS 并把结果原样返回。
+                // 只在不方便的场合用(UI 自动化点不到、需要看闭包内部状态);
+                // release 版进不来(上面的 BuildConfig.DEBUG 门禁)。
+                path == "/eval" -> evalScript(query["code"] ?: "")
                 else -> statusHtml(query)
             }
-            val ct = if (path == "/logs" && !query.contains("view=")) "application/json" else "text/html"
+            val ct = if (path == "/logs" && !query.containsKey("view")) "application/json" else "text/html"
             val bodyBytes = body.toByteArray()   // 只编码一次: /logs?tail=1000 可达 2MB, 双份拷贝明显
             val out = sock.getOutputStream()
             // 不设 Access-Control-Allow-Origin: *  —— 之前任意网页都能跨域读走本机日志
@@ -106,7 +118,28 @@ object DebugServer {
         }
     }
 
-    private fun parseRequest(line: String): Pair<String, Map<String, String>> {
+    /** 在 WebView 主线程执行 JS 并同步等待结果(最多 5s)。返回值是 JSON 编码后的结果。 */
+    private fun evalScript(code: String): String {
+        if (code.isBlank()) return JSONObject.quote("")
+        val wv = webViewRef ?: return JSONObject.quote("no webview")
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val out = java.util.concurrent.atomic.AtomicReference("null")
+        wv.post {
+            try {
+                wv.evaluateJavascript(code) { r ->
+                    out.set(r ?: "null")
+                    latch.countDown()
+                }
+            } catch (e: Exception) {
+                out.set(JSONObject.quote("eval error: " + (e.message ?: "")))
+                latch.countDown()
+            }
+        }
+        if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) return JSONObject.quote("timeout")
+        return out.get()
+    }
+
+    fun parseRequest(line: String): Pair<String, Map<String, String>> {
         val parts = line.split(" ")
         if (parts.size < 2) return "/" to emptyMap()
         val target = parts[1]

@@ -937,7 +937,7 @@ class ImageBridge(
     // 调试服务器开关
     @JavascriptInterface
     fun setDebugServer(on: Boolean) {
-        if (on) DebugServer.start(activity) else DebugServer.stop()
+        if (on) DebugServer.start(activity, webView) else DebugServer.stop()
         Logger.i(TAG, "DebugServer " + if (on) "开启" else "关闭")
     }
 
