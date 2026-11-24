@@ -425,8 +425,20 @@
       b.width = img.naturalWidth || snap.base.w;
       b.height = img.naturalHeight || snap.base.h;
       b.getContext('2d').drawImage(img, 0, 0);
+      const oldMask = S.mask;
       S.base = b;
-      S.mask = makeMaskCanvas();
+      // undo/redo 先调 restore(snap) 把蒙版写进 S.mask, 这里才异步重建 base。
+      // 重建时如果无条件换新 mask, 刚才还原的蒙版就被清空了(两笔撤销第二笔后
+      // 第一笔也消失, 用户手绘的蒙版全丢)。尺寸不变就沿用, 变了才重建。
+      if (!oldMask || oldMask.width !== b.width || oldMask.height !== b.height) {
+        S.mask = makeMaskCanvas();
+      }
+      // 无论如何把快照里的蒙版写回去(尺寸不匹配时说明来源不同, 宁可空也不要错位)
+      if (snap.mask && S.mask.width === snap.mask.width && S.mask.height === snap.mask.height) {
+        const mctx = S.mask.getContext('2d');
+        mctx.clearRect(0, 0, S.mask.width, S.mask.height);
+        mctx.putImageData(snap.mask, 0, 0);
+      }
       render();
     };
     img.src = snap.base.url;
@@ -435,7 +447,10 @@
   function restore(snap) {
     const mctx = S.mask.getContext('2d');
     mctx.clearRect(0, 0, S.mask.width, S.mask.height);
-    mctx.putImageData(snap.mask, 0, 0);
+    // 尺寸不一致时 putImageData 会按左上角错位写入脏数据, 宁可留空等 restoreBase 重建
+    if (snap.mask && snap.mask.width === S.mask.width && snap.mask.height === S.mask.height) {
+      mctx.putImageData(snap.mask, 0, 0);
+    }
     S.annotations = cloneAnn(snap.annotations);
   }
 

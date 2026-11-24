@@ -866,6 +866,59 @@ const canvasMaskSemantics = async (page) => {
 // ---------- 27. 画布: 导出失败时必须保留画布(不能让用户的蒙版/标注跟着消失) ----------
 // 曾经 save() 先 close() 再导出, 一旦 toDataURL 抛错(超大画布 OOM/InvalidState),
 // 编辑器已经关闭且 S=null, 用户画的蒙版和标注全部丢失且无法重试。
+
+// ---------- 28. 画布: 撤销到「仍有笔迹」的状态时, 蒙版必须回到那一步 ----------
+// undo() 里先 restore(snap) 把撤销的蒙版写进 S.mask, 再 restoreBase(snap) 异步重建
+// S.mask = makeMaskCanvas() —— 如果不把 snap.mask 回填, 撤销会把蒙版清空。
+// 单笔时"撤销=空蒙版"恰好看不出问题, 两笔才能暴露。
+const canvasUndoKeepsMask = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var c = document.createElement('canvas'); c.width = 100; c.height = 80;
+    var g = c.getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(0,0,100,80);
+    var got = null;
+    window.CanvasEditor.open(c.toDataURL('image/png'), function(b64, maskB64){
+      got = { mask: maskB64 };
+    });
+    await new Promise(function(r){ setTimeout(r, 700); });
+    var ov = document.getElementById('ce-overlay');
+    var stage = ov.querySelector('#ce-stage');
+    stage.setPointerCapture = function(){};
+    stage.releasePointerCapture = function(){};
+    var r0 = stage.getBoundingClientRect();
+    function pe(type, x, y){
+      stage.dispatchEvent(new PointerEvent(type, {clientX:x, clientY:y, bubbles:true, pointerId:1, isPrimary:true, buttons:1}));
+    }
+    var cx = r0.left + r0.width/2, cy = r0.top + r0.height/2;
+    // 第一笔
+    pe('pointerdown', cx - 20, cy); pe('pointermove', cx - 4, cy + 6); pe('pointerup', cx - 4, cy + 6);
+    await new Promise(function(r){ setTimeout(r, 250); });
+    // 第二笔
+    pe('pointerdown', cx + 20, cy); pe('pointermove', cx + 36, cy + 10); pe('pointerup', cx + 36, cy + 10);
+    await new Promise(function(r){ setTimeout(r, 250); });
+    var undoBtn = ov.querySelector('#ce-undoBtn');
+    if (!undoBtn || undoBtn.disabled) return JSON.stringify({ err: 'undo-disabled' });
+    undoBtn.click();
+    await new Promise(function(r){ setTimeout(r, 700); });
+    ov.querySelector('#ce-saveBtn').click();
+    await new Promise(function(r){ setTimeout(r, 600); });
+    if (!got) return JSON.stringify({ err: 'save-not-called' });
+    if (!got.mask) return JSON.stringify({ err: 'mask-null-after-undo' });
+    var im = new Image();
+    await new Promise(function(res){ im.onload = res; im.src = got.mask; });
+    var mc = document.createElement('canvas'); mc.width = im.naturalWidth; mc.height = im.naturalHeight;
+    var mg = mc.getContext('2d'); mg.drawImage(im, 0, 0);
+    var d = mg.getImageData(0, 0, mc.width, mc.height).data;
+    var white = 0;
+    for (var i = 0; i < d.length; i += 4) if (d[i + 3] > 128) white++;
+    return JSON.stringify({ white: white, w: mc.width, h: mc.height });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(!x.err, '撤销后蒙版不应消失: ' + r);
+  assert.ok(x.white > 0, '撤销第二笔后第一笔的笔迹必须还在, 实际白色像素=' + x.white);
+  page.assertNoPageErrors();
+};
+
 const canvasExportFailureKeepsOpen = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -967,6 +1020,7 @@ const CASES = [
   }],
   ['画布: 无蒙版导出 null', canvasMaskNullWhenEmpty],
   ['画布: 蒙版白=编辑区域语义', canvasMaskSemantics],
+  ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
