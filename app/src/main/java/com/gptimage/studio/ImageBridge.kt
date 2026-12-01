@@ -969,4 +969,18 @@ class ImageBridge(
     fun clearDebugLogs(): Boolean {
         Logger.clear(); return true
     }
+
+    /** 开始/结束生成时的后台保活。text 显示在通知栏, 让用户切后台也知道任务还在跑。 */
+    @JavascriptInterface
+    fun startKeepAlive(text: String) {
+        KeepAliveService.start(activity, text.ifBlank { "正在生成…" })
+    }
+
+    @JavascriptInterface
+    fun stopKeepAlive() {
+        KeepAliveService.stop(activity)
+    }
+
+    @JavascriptInterface
+    fun isKeepAliveRunning(): Boolean = KeepAliveService.running
 }

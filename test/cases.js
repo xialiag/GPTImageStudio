@@ -516,8 +516,9 @@ const xssAllRenderPaths = async (page) => {
       ['loadHistory', function(){ switchTab('history'); loadHistory(); }],
       ['renderRefHistory', function(){ renderRefHistory(); }],
       ['renderImageModelMenu', function(){ renderImageModelMenu(); }],
-      ['renderLlmModelMenu', function(){ renderLlmModelMenu(); }],
-      ['renderVisionModelMenu', function(){ renderVisionModelMenu(); }],
+      // LLM/视觉模型列表已改为底部抽屉: 恶意模型 id 会渲染进 .sheet-row-name
+      ['openLlmModelSheet', function(){ state.llmModels = [P]; state.llmApiKey = 'k'; openLlmModelSheet(); scan('sheet-llm'); closeModelSheet(); }],
+      ['openVisionModelSheet', function(){ state.visionModels = [P]; state.visionApiKey = 'k'; openVisionModelSheet(); scan('sheet-vision'); closeModelSheet(); }],
       ['renderLlmConfig', function(){ renderLlmConfig(); }],
       ['renderAiPreset', function(){ renderAiPreset(); }],
       ['updateTaskStatus', function(){ updateTaskStatus(P, 'error'); }],
@@ -1282,6 +1283,180 @@ const canvasExportFailureKeepsOpen = async (page) => {
     '导出失败应被记录, 实际 consoleErrors=' + JSON.stringify(page.consoleErrors));
 };
 
+
+// ---------- 模型抽屉必须永远关得掉 ----------
+// 曾经: 空列表分支把抽屉内容整个换成手写 HTML(漏掉了 ✕ 按钮与关闭事件),
+// 点 ✕ 没有任何反应, 全屏遮罩把设置页彻底卡死, 只能杀进程。
+const sheetClosableWhenEmpty = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    state.imageModels = []; state.videoModels = [];
+    renderImageModelMenu();
+    document.getElementById('csModel')._onMenuOpen();      // 进入空列表抽屉
+    var sheet = document.querySelector('.model-sheet-mask');
+    var openAfterOpen = !!sheet && sheet.classList.contains('open');
+    var closeBtn = sheet && sheet.querySelector('.model-sheet-close');
+    var hasClose = !!closeBtn;
+    if (closeBtn) closeBtn.click();
+    var openAfterClose = !!sheet && sheet.classList.contains('open');
+    return JSON.stringify({ openAfterOpen: openAfterOpen, hasClose: hasClose, openAfterClose: openAfterClose });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.openAfterOpen, '空列表时抽屉应能打开');
+  assert.ok(x.hasClose, '空列表抽屉必须有 ✕ 关闭按钮');
+  assert.ok(!x.openAfterClose, '✕ 必须能关掉空列表抽屉(否则全屏遮罩卡死界面)');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+// ---------- 错误信息不能是 [object Object] ----------
+// 曾经: 探测模型/测试连接/反推失败时 toast 显示字面量 "[object Object]",
+// 用户拿不到任何可操作信息。根因是 ' 失败: ' + e.message 而 e.message 不是字符串。
+const errorNotObjectObject = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var cases = [
+      { message: { code: 'bad_key', detail: 'x' } },   // 原生桥回包被解析成对象
+      { message: '' },
+      { error: 'upstream boom' },
+      { msg: '中文原因' },
+      { httpStatus: 401 }
+    ];
+    var out = cases.map(function (e) { return formatErr(e); });
+    var okAll = out.every(function (t) { return typeof t === 'string' && t && t.indexOf('[object') < 0; });
+    return JSON.stringify({ out: out, okAll: okAll, bare: formatErr({ message: { a: 1 } }) });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.okAll, '所有错误来源都应转成可读字符串, 实际: ' + JSON.stringify(x.out));
+  assert.ok(String(x.bare).indexOf('[object') < 0, '嵌套对象也不能退化成 [object Object]');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+// ---------- 设置项编辑: 填完自动探测, 取消可回滚 ----------
+// 曾经: LLM/视觉模型点开输入框, 填完点确定只关掉对话框 —— 不重新探测、不展示结果,
+// 用户不知道值有没有生效; 而且取消后 state 里仍留着上一次的临时值。
+const editDialogProbesAndRollsBack = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    state.llmBaseUrl = 'https://llm.example.com';
+    state.llmApiKey = 'old-key'; state.llmModels = [];
+
+    editLlmField('apiKey');
+    document.getElementById('dialogInput').value = 'new-key';
+    dialogOk();
+    // 抽屉应盖在编辑对话框之上打开, 并自动开始探测
+    await new Promise(function(r){ setTimeout(r, 400); });
+    var sheet = document.querySelector('.model-sheet-mask');
+    var sheetOpen = !!sheet && sheet.classList.contains('open');
+    var rows = sheet ? sheet.querySelectorAll('.sheet-row[data-id]').length : 0;
+    var dialogStillOpen = !document.getElementById('dialog').classList.contains('hidden');
+    var savedKey = state.llmApiKey;
+
+    // 走 ✕ 按钮的同一个处理函数(closeModelSheet), 断言"关掉抽屉时编辑对话框一起收尾"
+    closeModelSheet();
+    var dialogAfterSheetClose = !document.getElementById('dialog').classList.contains('hidden');
+
+    // 重渲染不能叠加: 真机曾出现同一模型重复 3 次(只 append 不 clear)
+    var boxes = sheet ? sheet.querySelectorAll('.sheet-empty').length : 0;
+
+    // 取消必须回滚到打开前的值
+    state.llmApiKey = 'origin-key';
+    editLlmField('apiKey');
+    document.getElementById('dialogInput').value = 'typed-but-cancel';
+    dialogCancel();
+    var afterCancel = state.llmApiKey;
+
+    return JSON.stringify({ sheetOpen: sheetOpen, rows: rows, dialogStillOpen: dialogStillOpen,
+      savedKey: savedKey, dialogAfterSheetClose: dialogAfterSheetClose, afterCancel: afterCancel, boxes: boxes });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.savedKey, 'new-key', '确定后新值必须写进 state');
+  assert.ok(x.sheetOpen, '确定后必须自动弹出模型抽屉(否则用户不知道配置有没有生效)');
+  assert.ok(x.rows >= 2, '抽屉必须展示探测到的模型, 实际行数=' + x.rows);
+  assert.equal(x.rows, 2, '重渲染不能叠加重复行, 实际行数=' + x.rows);
+  assert.equal(x.boxes, 1, '抽屉内容只能有一份, 实际=' + x.boxes + ' 份(重渲染时未清空)');
+  assert.ok(x.dialogStillOpen, '抽屉打开期间编辑对话框应该保留(关掉抽屉还能继续改)');
+  assert.ok(!x.dialogAfterSheetClose, '关掉抽屉后编辑对话框应收尾关闭');
+  assert.equal(x.afterCancel, 'origin-key', '取消必须回滚到打开前的值');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+// ---------- 抽屉探测失败要说明原因 ----------
+const sheetShowsProbeFailure = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    state.llmBaseUrl = 'https://llm.example.com';
+    state.llmApiKey = 'bad-key'; state.llmModels = [];
+    openLlmModelSheet();
+    await new Promise(function(r){ setTimeout(r, 500); });
+    var sheet = document.querySelector('.model-sheet-mask');
+    var text = sheet ? sheet.textContent : '';
+    return JSON.stringify({ text: text, hasReload: !!(sheet && sheet.querySelector('[data-act="reload"]')) });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(!/未探测到模型 ·/.test(x.text) || x.hasReload, '探测失败必须给出可重试入口');
+  assert.ok(!x.text.includes('[object Object]'), '抽屉里不能出现 [object Object]');
+  assert.ok(x.hasReload, '探测失败时应提供「重新探测」按钮, 实际内容: ' + x.text.slice(0, 200));
+  page.assertNoPageErrors();
+};
+
+// ---------- 视觉模型列表必须被初始化 ----------
+// 曾经: state 里没有 visionModels, 首次读到时是 undefined, 依赖方各自兜底,
+// 一处漏兜底就是 TypeError。
+const visionModelsInitialized = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`JSON.stringify({
+    isArray: Array.isArray(state.visionModels),
+    listIsArray: Array.isArray(state.llmModels)
+  })`);
+  const x = JSON.parse(r);
+  assert.ok(x.isArray, 'state.visionModels 必须是数组');
+  assert.ok(x.listIsArray, 'state.llmModels 必须是数组');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+
+// ---------- 生成期间必须后台保活 ----------
+// 曾经: 出图跑几分钟期间切后台, 进程被 ROM 冻结/杀掉, 回来"什么都没发生",
+// 已生成好的图也随请求一起消失。现在生成前后要 startKeepAlive / stopKeepAlive,
+// 且失败/取消路径也必须停(否则通知常驻、白耗电)。
+const keepAliveAroundGenerate = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var calls = [];
+    NativeBridge.startKeepAlive = function(t){ calls.push('start:' + t); };
+    NativeBridge.stopKeepAlive = function(){ calls.push('stop'); };
+    state.apiKey = 'k'; state.baseUrl = 'https://api.example.com';
+    document.getElementById('promptInput').value = '测试';
+
+    // 失败路径: 上游 500, 也必须先 start 再 stop
+    await generate();
+    await new Promise(function(r){ setTimeout(r, 300); });
+    var afterFail = calls.slice();
+
+    calls.length = 0;
+    // 取消路径
+    state.generating = true;
+    startKeepAlive('x');
+    cancelGeneration();
+    await new Promise(function(r){ setTimeout(r, 100); });
+    var afterCancel = calls.slice();
+
+    return JSON.stringify({ afterFail: afterFail, afterCancel: afterCancel, running: state.generating });
+  })()`);
+  const x = JSON.parse(r);
+  const f = x.afterFail;
+  assert.ok(f.some(v => v.startsWith('start:')), '生成开始必须启动保活, 实际: ' + JSON.stringify(f));
+  assert.ok(f.includes('stop'), '生成结束(含失败)必须停止保活, 实际: ' + JSON.stringify(f));
+  assert.ok(f.indexOf(f.find(v => v.startsWith('start:'))) < f.indexOf('stop'), '必须先 start 后 stop');
+  assert.ok(x.afterCancel.includes('stop'), '取消生成必须立刻停止保活');
+  assert.ok(!x.running, '取消后不应仍在生成态');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['所有 tab 都能渲染', allTabsRender],
@@ -1380,6 +1555,18 @@ const CASES = [
       handlers: { readSavedFileAsync: "(function(){ window.__reads = (window.__reads || 0) + 1; reply(id, { result: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }); })()" },
     }),
   }],
+  ['生成期间后台保活并有始有终', keepAliveAroundGenerate, {
+    mock: buildMock({ handlers: { httpRequest: `reply(id, { status: 500, headers: {}, body: '{"error":"boom"}' });` } }),
+  }],
+  ['模型抽屉: 空列表也能关掉', sheetClosableWhenEmpty],
+  ['错误信息不出现 [object Object]', errorNotObjectObject],
+  ['设置项编辑: 自动探测且取消可回滚', editDialogProbesAndRollsBack, {
+    mock: buildMock({ handlers: { httpRequest: `reply(id, { status: 200, headers: {}, body: JSON.stringify({ data: [{ id: 'deepseek-chat' }, { id: 'qwen-plus' }] }) });` } }),
+  }],
+  ['抽屉探测失败给出原因与重试', sheetShowsProbeFailure, {
+    mock: buildMock({ handlers: { httpRequest: `reply(id, { status: 401, headers: {}, body: '{"error":{"message":"invalid api key"}}' });` } }),
+  }],
+  ['视觉模型列表已初始化', visionModelsInitialized],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },

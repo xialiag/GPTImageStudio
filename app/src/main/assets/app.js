@@ -82,6 +82,8 @@ const state = {
   video: { duration: 5, ratio: '16:9', fps: '' },
   // LLM 模型列表 (动态从 API 拉取)
   llmModels: [],
+  // 视觉模型列表 (动态从 API 拉取; 原来没在这里初始化, 首次读到的是 undefined)
+  visionModels: [],
   // 多选选中的焚决 ids
   selectedIds: [],
   // 生成参数（全局共享）
@@ -335,6 +337,28 @@ function cancelAllRequests(reason) {
   _activeRequests.clear();
 }
 
+// ===== 生成期间的进程保活 =====
+// 出图/出视频要跑几十秒到几分钟, 用户切后台等结果是最常见的用法。原实现只靠一个
+// WebView 内的 Promise: App 一进后台, 国产 ROM 直接冻结/杀进程, 回来后"什么都没发生",
+// 已经生成好的图也停留在一个不存在的请求上。
+// 原生侧起前台服务 + PARTIAL_WAKE_LOCK(见 KeepAliveService), 任务结束立刻停。
+let _keepAliveOn = false;
+function startKeepAlive(text) {
+  _keepAliveOn = true;
+  if (!hasNativeBridge() || !NativeBridge.startKeepAlive) return;
+  try { NativeBridge.startKeepAlive(text || '正在生成，切到后台也会继续'); } catch (e) {
+    jsLog('W', 'KeepAlive', '启动失败: ' + formatErr(e));
+  }
+}
+function stopKeepAlive() {
+  if (!_keepAliveOn) return;      // 没开就别白发一次跨桥调用
+  _keepAliveOn = false;
+  if (!hasNativeBridge() || !NativeBridge.stopKeepAlive) return;
+  try { NativeBridge.stopKeepAlive(); } catch (e) {
+    jsLog('W', 'KeepAlive', '停止失败: ' + formatErr(e));
+  }
+}
+
 /** 安全解析响应体: 中转/网关返回非 JSON(HTML 错误页/纯文本)时给出可读错误, 而不是 "Unexpected token '<'" */
 function parseRespJSON(resp, label) {
   try {
@@ -391,6 +415,30 @@ function actionableHintOf(resp, rawMsg) {
   if (code === 413) return '请求体过大 —— 参考图/蒙版太大了，请减少数量或压缩图片';
   if (code >= 500) return '上游服务异常 —— 稍后重试；若持续失败请换个中转或模型';
   return '';
+}
+
+/** 把任意"错误来源"转成一句人能看懂的话。
+ *
+ *  真实缺陷: 探测模型 / 测试连接 / 反推失败时, 用户看到的是字面量 "[object Object]"。
+ *  原因是这么多处 `'xxx失败: ' + e.message` 里, e.message 可能不是字符串 ——
+ *  原生桥回包被 JSON 解析成对象、fetch 层的 Error 被包了一层、中转站返回 error 对象。
+ *  字符串化后就是 [object Object], 用户拿不到任何可操作信息。
+ *  统一从这里过一遍: 字符串原样返回, 对象挖 message/msg/error/detail, 兜底 JSON.stringify。 */
+function formatErr(e) {
+  if (e === null || e === undefined) return '未知错误';
+  if (typeof e === 'string') return e;
+  if (typeof e !== 'object') return String(e);
+  if (typeof e.message === 'string' && e.message) return e.message;
+  if (typeof e.msg === 'string' && e.msg) return e.msg;
+  if (typeof e.error === 'string' && e.error) return e.error;
+  if (e.error && typeof e.error === 'object') return formatErr(e.error);
+  if (typeof e.detail === 'string' && e.detail) return e.detail;
+  if (e.httpStatus) return 'HTTP ' + e.httpStatus;
+  try {
+    const s = JSON.stringify(e);
+    if (s && s !== '{}') return s.length > 300 ? s.slice(0, 300) + '…' : s;
+  } catch (_) {}
+  return '未知错误';
 }
 
 /** 统一的"非 200 就抛错"入口: 原始文案 + 可操作建议 */
@@ -678,7 +726,8 @@ function pickCustomSelect(opt, type) {
     label.textContent = type === 'model' ? modelLabelText(value) : opt.textContent.trim();
   }
   wrap.classList.remove('open');
-  closeModelSheet();
+  // commit=true: 用户已经做出选择, 打开抽屉的那次编辑要提交而不是回滚
+  closeModelSheet(true);
   if (type === 'model') {
     jsLog('I', 'Model', '选择模型: ' + value + ', activeProfile=' + state.activeProfile);
     state.model = value;
@@ -693,16 +742,10 @@ function pickCustomSelect(opt, type) {
   }
 }
 
-// 点击外部关闭下拉
+// 点击外部关闭下拉 (LLM/视觉模型已改为底部抽屉, 由抽屉自己的遮罩处理关闭)
 document.addEventListener('click', (e) => {
   if (!e.target.closest('.cs-select')) {
     document.querySelectorAll('.cs-select.open').forEach(el => el.classList.remove('open'));
-  }
-  if (!e.target.closest('.llm-menu') && !e.target.closest('[onclick="toggleLlmModelMenu(this)"]')) {
-    closeLlmModelMenu();
-  }
-  if (!e.target.closest('.llm-menu') && !e.target.closest('[onclick="toggleVisionModelMenu(this)"]')) {
-    closeVisionModelMenu();
   }
 });
 
@@ -999,17 +1042,19 @@ function renderImageModelMenu() {
   if (models.length === 0) {
     menu.innerHTML = '<div class="cs-empty">暂未加载到模型，请检查 API 配置</div>';
     if (label) label.textContent = '选择模型';
-    // 模型列表异步加载中时点触发器: 给出可点击的重试入口, 否则用户只会看到一个空下拉
+    // 模型列表异步加载中时点触发器: 给出可点击的重试入口, 否则用户只会看到一个空下拉。
+    // 这个分支原来把抽屉结构(✕/遮罩关闭)整个换成手写 HTML, 点 ✕ 没有任何反应,
+    // 全屏遮罩于是无法关闭 —— 统一走 openModelSheet, 只换 body 内容。
     wrap._onMenuOpen = () => {
-      openModelSheet(menu, null, () => {}, null);
-      const body = document.getElementById('modelSheetBody');
-      if (body) {
-        body.innerHTML = '<div class="cs-empty">' + (state.apiKey
-          ? '正在加载模型列表…<div class="cs-empty-alt"><button class="btn-sm btn-accent" type="button" id="csReload">重新加载</button></div>'
-          : '尚未配置 API Key') + '</div>';
-        const rb = body.querySelector('#csReload');
-        if (rb) rb.onclick = () => { closeModelSheet(); loadImageModels(); };
-      }
+      const body = document.createElement('div');
+      body.innerHTML = '<div class="cs-empty">' + (state.apiKey
+        ? '正在加载模型列表…<div class="cs-empty-alt"><button class="btn-sm btn-accent" type="button" id="csReload">重新加载</button></div>'
+        : '尚未配置 API Key') + '</div>';
+      openModelSheet(null, null, () => {}, null);
+      const host = document.getElementById('modelSheetBody');
+      if (host) host.appendChild(body);
+      const rb = body.querySelector('#csReload');
+      if (rb) rb.onclick = () => { closeModelSheet(); loadImageModels(); };
     };
     return;
   }
@@ -1109,23 +1154,46 @@ function renderImageModelMenu() {
 /** 把模型菜单以底部全屏抽屉呈现: 键盘弹出、上百模型、滚动都天然可用。
  *  抽屉关闭时把菜单节点放回原来的 cs-select 内(节点复用, 不重建)。 */
 let _modelSheet = null;
-function openModelSheet(menu, input, renderList, listEl) {
+/** 抽屉的关闭回调: 抽屉可能遮住别的弹层(设置页的输入对话框就在它下面,
+ *  抽屉 z-index 600 > 对话框 400), 不明来源地关闭会把用户正在编辑的内容一起带走。
+ *  这里登记"因关闭抽屉而必须回滚"的动作, 由 closeModelSheet 统一执行。 */
+let _sheetOnClose = null;
+
+function openModelSheet(menu, input, renderList, listEl, onClose) {
   if (!_modelSheet) {
+    // 不用 innerHTML 拼结构: 标签少写一个 "/" 会让后续节点全部沉进按钮里,
+    // 表现就是"点 ✕ 没反应"(点到了内层 div 而非按钮), 且全屏遮罩把界面卡死。
     const sheet = document.createElement('div');
     sheet.className = 'model-sheet-mask';
-    sheet.innerHTML = '<div class="model-sheet" role="dialog" aria-modal="true">' +
-      '<div class="model-sheet-head">' +
-        '<span class="model-sheet-title">选择模型</span>' +
-        '<button class="model-sheet-close" aria-label="关闭">✕</button>' +
-      '</div>' +
-      '<div class="model-sheet-body" id="modelSheetBody"></div>' +
-    '</div>';
+    const card = document.createElement('div');
+    card.className = 'model-sheet';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    const head = document.createElement('div');
+    head.className = 'model-sheet-head';
+    const title = document.createElement('span');
+    title.className = 'model-sheet-title';
+    title.textContent = '选择模型';
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'model-sheet-close';
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '关闭');
+    closeBtn.textContent = '✕';
+    head.appendChild(title);
+    head.appendChild(closeBtn);
+    const bodyWrap = document.createElement('div');
+    bodyWrap.className = 'model-sheet-body';
+    bodyWrap.id = 'modelSheetBody';
+    card.appendChild(head);
+    card.appendChild(bodyWrap);
+    sheet.appendChild(card);
     document.body.appendChild(sheet);
     _modelSheet = sheet;
     // 点遮罩关闭; 点卡片内部不关
     sheet.addEventListener('click', e => { if (e.target === sheet) closeModelSheet(); });
-    sheet.querySelector('.model-sheet-close').addEventListener('click', closeModelSheet);
+    closeBtn.addEventListener('click', closeModelSheet);
   }
+  _sheetOnClose = (typeof onClose === 'function') ? onClose : null;
   const body = _modelSheet.querySelector('#modelSheetBody');
   body.innerHTML = '';
   if (menu) body.appendChild(menu);   // 菜单节点移入抽屉
@@ -1140,7 +1208,7 @@ function openModelSheet(menu, input, renderList, listEl) {
     if (act) { try { act.scrollIntoView({ block: 'center' }); } catch (e) {} }
   }, 60);
 }
-function closeModelSheet() {
+function closeModelSheet(commit) {
   if (!_modelSheet) return;
   _modelSheet.classList.remove('open');
   document.body.classList.remove('model-sheet-open');
@@ -1150,6 +1218,11 @@ function closeModelSheet() {
     const host = document.getElementById('csModel');
     if (host) host.appendChild(menu);
   }
+  // 抽屉是关掉了, 但"打开它的那次操作"可能留下了未提交的状态(设置页的编辑对话框):
+  // 不 commit 就必须回滚, 否则输入框停在一个永远不会提交的对话框里, 下次点同一项还是它。
+  const rollback = _sheetOnClose;
+  _sheetOnClose = null;
+  if (!commit && rollback) { try { rollback(); } catch (e) { jsLog('E', 'Model', '抽屉回滚失败: ' + e.message); } }
 }
 
 // 加载图像模型 (图像 API)
@@ -1173,7 +1246,7 @@ async function loadImageModels() {
     // 但只有"当前配置"的失败才清 —— 旧配置的失败不能把新配置刚记下的 key 抹掉。
     if (stillCurrent()) {
       state._modelsKey = '';
-      showToast(e.message || '模型列表获取失败', 'error');
+      showToast(formatErr(e) || '模型列表获取失败', 'error');
     }
   }
   ensureModelUsable();
@@ -1196,62 +1269,106 @@ function ensureModelUsable() {
   jsLog('W', 'Model', '模型 ' + old + ' 不在当前配置的列表中, 已回落为 ' + state.model);
 }
 
-// 渲染 LLM 模型菜单
-function renderLlmModelMenu(loading) {
-  const menu = document.getElementById('llmModelMenu');
-  if (!menu) return;
-  menu.innerHTML = '';
-  const models = state.llmModels;
-  // 手动输入永远在最前
-  const manual = document.createElement('button');
-  manual.textContent = '✎ 手动输入模型...';
-  manual.onclick = () => { editLlmField('model'); closeLlmModelMenu(); };
-  menu.appendChild(manual);
-  if (loading) {
-    const tip = document.createElement('button');
-    tip.disabled = true;
-    tip.style.color = 'var(--fg-dim)';
-    tip.textContent = '正在探测模型...';
-    menu.appendChild(tip);
-    return;
-  }
-  if (models.length === 0) {
-    const tip = document.createElement('button');
-    tip.disabled = true;
-    tip.style.color = 'var(--fg-dim)';
-    tip.textContent = '未探测到模型（可手动输入）';
-    menu.appendChild(tip);
-    return;
-  }
-  models.forEach(id => {
-    const btn = document.createElement('button');
-    btn.className = (id === state.llmModel ? 'active' : '');
-    btn.textContent = id;
-    btn.onclick = () => { setLlmConfig('model', id); closeLlmModelMenu(); };
-    menu.appendChild(btn);
+// ==== LLM / 视觉模型列表: 与图像模型共用同一个底部抽屉 ====
+// 原来用的是页内绝对定位 .llm-menu: 软键盘一弹就把列表顶出可视区, 上百个模型挤在
+// 200px 高的框里。改成抽屉后还有个更重要的好处 —— 手动输入能叠在抽屉之上,
+// 用户在对话框里改完立刻看到探测结果, 而不是"填完就直接关掉对话框、什么都没发生"。
+
+/** 探测失败的原因文案。原来失败被静默吞掉, 用户只看到"未探测到模型",
+ *  永远不知道是没填 Key、Key 错了、还是中转站根本没这个端点。 */
+function probeResultText(list, apiKey, label) {
+  if (!apiKey) return '尚未配置 ' + label + ' API Key';
+  if (list && list.length) return null;
+  return '未探测到模型 · 检查 Base URL / API Key 后点「重新探测」';
+}
+
+function fillSheetBody(html) {
+  const host = document.getElementById('modelSheetBody');
+  if (!host) return null;
+  // 先清空: render() 会被调用多次(打开时、探测中、探测完成、失败重试),
+  // 只 append 会叠加出 3 份重复列表 —— 真机上表现为同一个模型出现三次、提示语重复。
+  host.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'sheet-empty';
+  box.innerHTML = html;
+  host.appendChild(box);
+  return box;
+}
+
+/** LLM / 视觉模型列表的抽屉内容。getList 每次读取最新列表(探测完成后重渲染要用)。 */
+function openSimpleModelSheet(o) {
+  const render = () => {
+    const list = o.getList() || [];
+    const tip = probeResultText(list, o.getKey(), o.label);
+    const parts = [];
+    parts.push('<button class="sheet-row sheet-row-manual" type="button" data-act="manual">✎ 手动输入模型…</button>');
+    if (o.loading) {
+      parts.push('<div class="sheet-tip">正在探测模型…</div>');
+    } else if (tip) {
+      parts.push('<div class="sheet-tip">' + escapeHtml(tip) + '</div>' +
+        (o.getKey() ? '<div class="sheet-tip-actions"><button class="btn-sm btn-accent" type="button" data-act="reload">重新探测</button></div>' : ''));
+    } else {
+      list.forEach(id => {
+        parts.push('<button class="sheet-row' + (id === o.getValue() ? ' active' : '') + '" type="button" data-id="' +
+          escapeHtml(id) + '"><span class="sheet-row-name">' + escapeHtml(id) + '</span>' +
+          (id === o.getValue() ? '<span class="sheet-row-check">✓</span>' : '') + '</button>');
+      });
+    }
+    const box = fillSheetBody(parts.join(''));
+    if (!box) return;
+    box.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.dataset.act === 'manual') { closeModelSheet(); o.onManual(); return; }
+      if (btn.dataset.act === 'reload') {
+        o.loading = true;
+        render();
+        o.reload().then(() => { o.loading = false; if (_modelSheet && _modelSheet.classList.contains('open')) render(); });
+        return;
+      }
+      if (btn.dataset.id) { closeModelSheet(true); endEditDialog(); o.onPick(btn.dataset.id); render(); }
+    });
+  };
+  // 抽屉从"设置项编辑对话框"里打开时要收尾: 选中模型 / 关掉抽屉都结束这次编辑,
+  // 否则底下的输入框会一直留在屏幕上, 用户以为还没保存完。
+  openModelSheet(null, null, () => {}, null, endEditDialog);
+  render();
+  // 没配 Key 时没什么可探测的, 别再发一次必然失败的请求
+  if (o.loading || !o.getKey() || (o.getList() || []).length) return;
+  o.loading = true;
+  render();
+  o.reload().then(() => { o.loading = false; if (_modelSheet && _modelSheet.classList.contains('open')) render(); });
+}
+
+function openLlmModelSheet() {
+  openSimpleModelSheet({
+    label: 'LLM',
+    getList: () => state.llmModels,
+    getKey: () => state.llmApiKey,
+    getValue: () => state.llmModel,
+    reload: loadLlmModels,
+    onPick: (id) => { setLlmConfig('model', id); showToast('LLM 模型: ' + id); },
+    onManual: () => editLlmField('model'),
+    loading: false,
   });
 }
 
-// 切换 LLM 模型菜单
-async function toggleLlmModelMenu(btn) {
-  const menu = document.getElementById('llmModelMenu');
-  if (!menu) return;
-  if (menu.classList.contains('open')) { closeLlmModelMenu(); return; }
-  closeLlmModelMenu();
-  // 立即弹菜单(显示探测中 + 手动输入)
-  renderLlmModelMenu(true);
-  menu.classList.add('open');
-  // 后台异步探测, 完成后重新渲染插入列表
-  if (state.llmModels.length === 0) {
-    await loadLlmModels();
-    if (menu.classList.contains('open')) renderLlmModelMenu(false);
-  }
+function openVisionModelSheet() {
+  openSimpleModelSheet({
+    label: '视觉模型',
+    getList: () => state.visionModels,
+    getKey: () => state.visionApiKey,
+    getValue: () => state.visionModel,
+    reload: loadVisionModels,
+    onPick: (id) => { setVisionField('model', id); showToast('视觉模型: ' + id); },
+    onManual: () => editVisionField('model'),
+    loading: false,
+  });
 }
 
-function closeLlmModelMenu() {
-  const menu = document.getElementById('llmModelMenu');
-  if (menu) menu.classList.remove('open');
-}
+// HTML 里的 onclick 入口(旧的"页内下拉"名称保留, 行为已改为打开底部抽屉)
+function toggleLlmModelMenu() { openLlmModelSheet(); }
+function toggleVisionModelMenu() { openVisionModelSheet(); }
 
 // 加载 LLM 模型 (LLM API)
 async function loadLlmModels() {
@@ -1264,13 +1381,14 @@ async function loadLlmModels() {
     if (!llmCurrent()) return;   // 过期响应: 别覆盖新配置的列表
     state.llmModels = metas;
   } catch (e) {
-    // 不弹 toast: LLM 模型是辅助功能, 配置没填好时静默失败即可(仅日志)
-    if (llmCurrent()) state.llmModels = [];
+    // 失败原因必须留下来: 抽屉据此显示"HTTP 401 / 网络错误", 而不是一句"未探测到模型"
+    if (llmCurrent()) { state.llmModels = []; state.llmModelsError = (e && e.message) || '探测失败'; }
     try { jsLog('W', 'Llm', 'LLM 模型加载失败: ' + (e && e.message)); } catch (_) {}
   }
 }
 
-// ===== 视觉模型下拉 (自动探测) =====
+
+// ===== 视觉模型 (自动探测) =====
 async function loadVisionModels() {
   const visKey = (state.visionBaseUrl || '') + '|' + (state.visionApiKey || '');
   const visCurrent = function () {
@@ -1281,58 +1399,8 @@ async function loadVisionModels() {
     if (!visCurrent()) return;
     state.visionModels = metas;
   } catch (e) {
-    if (visCurrent()) state.visionModels = [];
+    if (visCurrent()) { state.visionModels = []; state.visionModelsError = (e && e.message) || '探测失败'; }
     try { jsLog('W', 'Vision', '视觉模型加载失败: ' + (e && e.message)); } catch (_) {}
-  }
-}
-
-function renderVisionModelMenu(loading) {
-  const menu = document.getElementById('visionModelMenu');
-  if (!menu) return;
-  menu.innerHTML = '';
-  const models = state.visionModels || [];
-  // 手动输入永远在最前
-  const manual = document.createElement('button');
-  manual.textContent = '✎ 手动输入模型...';
-  manual.onclick = function() { editVisionField('model'); closeVisionModelMenu(); };
-  menu.appendChild(manual);
-  if (loading) {
-    const tip = document.createElement('button');
-    tip.disabled = true;
-    tip.style.color = 'var(--fg-dim)';
-    tip.textContent = '正在探测模型...';
-    menu.appendChild(tip);
-    return;
-  }
-  if (models.length === 0) {
-    const tip = document.createElement('button');
-    tip.disabled = true;
-    tip.style.color = 'var(--fg-dim)';
-    tip.textContent = '未探测到模型（可手动输入）';
-    menu.appendChild(tip);
-    return;
-  }
-  models.forEach(id => {
-    const btn = document.createElement('button');
-    btn.className = (id === state.visionModel ? 'active' : '');
-    btn.textContent = id;
-    btn.onclick = function() { setVisionField('model', id); closeVisionModelMenu(); };
-    menu.appendChild(btn);
-  });
-}
-
-async function toggleVisionModelMenu(btn) {
-  const menu = document.getElementById('visionModelMenu');
-  if (!menu) return;
-  if (menu.classList.contains('open')) { closeVisionModelMenu(); return; }
-  closeVisionModelMenu();
-  // 立即弹菜单并渲染(含"探测中"提示 + 手动输入)
-  renderVisionModelMenu(true);
-  menu.classList.add('open');
-  // 有 key 且未探测过 → 后台异步探测, 完成后重新渲染插入列表
-  if (state.visionApiKey && (state.visionModels || []).length === 0) {
-    await loadVisionModels();
-    if (menu.classList.contains('open')) renderVisionModelMenu(false);
   }
 }
 
@@ -1345,10 +1413,6 @@ function setVisionField(field, value) {
   renderLlmConfig();
 }
 
-function closeVisionModelMenu() {
-  const menu = document.getElementById('visionModelMenu');
-  if (menu) menu.classList.remove('open');
-}
 
 /** 重置与"当前会话"绑定的图像状态。
  *  切换/新建 API 配置时必须清空: 否则上家配置挂载的参考图会被带进新 baseUrl 的请求
@@ -1842,7 +1906,7 @@ async function testConnection() {
       result.className = 'test-result fail';
     }
   } catch (e) {
-    result.textContent = '失败: ' + e.message;
+    result.textContent = '失败: ' + formatErr(e);
     result.className = 'test-result fail';
   } finally {
     // 必须放 finally: saveSettings/解析抛错时按钮原本会永久停在"测试中..."
@@ -1898,7 +1962,7 @@ function switchTab(page) {
       console.error('switchTab render error', e);
       // 只打日志的话用户看到的就是一块空白页, 分不清是没数据还是渲染失败
       if (typeof showToast === 'function') {
-        showToast('页面渲染失败: ' + ((e && e.message) || '未知错误'), 'error');
+        showToast('页面渲染失败: ' + formatErr(e), 'error');
       }
     }
   }, 0);
@@ -2159,7 +2223,7 @@ async function optimizePrompt() {
       showToast('优化失败: ' + _raw2 + (_hint2 ? ' → ' + _hint2 : ''), 'error');
     }
   } catch (e) {
-    showToast('优化失败: ' + e.message, 'error');
+    showToast('优化失败: ' + formatErr(e), 'error');
   }
   });
 }
@@ -2609,7 +2673,7 @@ function importHistory() {
         loadHistory();
         showToast('已导入 ' + added + ' 条记录' + (overflow ? '（超出上限部分已丢弃）' : ''));
       } catch (err) {
-        showToast('导入失败: ' + err.message, 'error');
+        showToast('导入失败: ' + formatErr(err), 'error');
       }
     };
     reader.readAsText(file);
@@ -3026,7 +3090,7 @@ async function __impl_reversePromptFromImage(img) {
     state.tempReversePrompt = '';
   } catch (e) {
     jsLog('E', 'Vision', '反推失败: ' + e.message);
-    showToast('反推失败: ' + e.message, 'error');
+    showToast('反推失败: ' + formatErr(e), 'error');
   }
 }
 
@@ -3107,7 +3171,7 @@ async function __impl_fillFeaturesFromRef() {
     showToast('人物特征已填充进提示词');
   } catch (e) {
     jsLog('E', 'Vision', '填充失败: ' + e.message);
-    showToast('填充失败: ' + e.message, 'error');
+    showToast('填充失败: ' + formatErr(e), 'error');
   }
 }
 
@@ -3200,7 +3264,7 @@ async function __impl_reversePoseFromImage(img) {
     state.tempPosePrompt = '';
   } catch (e) {
     jsLog('E', 'Vision', '姿态反推失败: ' + e.message);
-    showToast('姿态反推失败: ' + e.message, 'error');
+    showToast('姿态反推失败: ' + formatErr(e), 'error');
   }
 }
 
@@ -3292,7 +3356,7 @@ async function __impl_refinePromptWithImage(btn) {
     showToast('提示词已完善');
   } catch (e) {
     jsLog('E', 'Vision', '完善失败: ' + e.message);
-    showToast('完善失败: ' + e.message, 'error');
+    showToast('完善失败: ' + formatErr(e), 'error');
   }
 }
 
@@ -3380,6 +3444,8 @@ async function generate() {
 
   state.lastGeneratePrompt = prompt;
   state.generating = true;
+  // 先保活再发请求: 用户可能立刻切后台, 晚一步进程就被冻结了
+  startKeepAlive(state.taskType === 'video' ? '正在生成视频，切到后台也会继续' : '正在生成图片，切到后台也会继续');
   const btn = document.getElementById('generateBtn');
   const status = document.getElementById('genStatus');
   const statusText = document.getElementById('genStatusText');
@@ -3452,13 +3518,13 @@ async function generate() {
     // 生成后刷新历史页(数据已落盘, 切回历史即见新图, 读图走缓存)
     loadHistory();
   } catch (e) {
-    if (e.message?.includes('cancel')) {
+    if (formatErr(e).includes('cancel')) {
       showToast('已取消', 'warn');
       updateTaskStatus('已取消', 'idle');
     } else {
-      showToast('生成失败: ' + e.message, 'error');
+      showToast('生成失败: ' + formatErr(e), 'error');
       console.error('Generate error:', e);
-      updateTaskStatus('生成失败: ' + e.message, 'error');
+      updateTaskStatus('生成失败: ' + formatErr(e), 'error');
       // 本次一张都没成功 → 恢复上一轮的结果区(否则用户看到"生成失败", 之前的结果也不见了)
       if (_resultImages.length === 0 && _prevGridHtml) {
         const rg = document.getElementById('resultGrid');
@@ -3471,6 +3537,7 @@ async function generate() {
   } finally {
     clearInterval(heartbeat);
     state.generating = false;
+    stopKeepAlive();
     btn.disabled = false;
     restoreGenerateBtnLabel();
     status.classList.add('hidden');
@@ -3487,6 +3554,7 @@ async function generateBatch(prompt) {
 
   state.lastGeneratePrompt = prompt;
   state.generating = true;
+  startKeepAlive('批量生成中（' + files.length + ' 张），切到后台也会继续');
   // 与单张生成一致: 批处理 N 张可能要跑几分钟, 期间用户改格式/尺寸会让所有历史
   // 都记成最后那个值(与实际出图参数不符)
   state._genParams = snapshotGenParams();
@@ -3521,11 +3589,12 @@ async function generateBatch(prompt) {
     updateTaskStatus(summary, r.cancelled ? 'idle' : 'done');
   } catch (e) {
     jsLog('E', 'Batch', '批处理异常: ' + e.message);
-    updateTaskStatus('批处理失败: ' + e.message, 'error');
-    showToast('批处理失败: ' + e.message, 'error');
+    updateTaskStatus('批处理失败: ' + formatErr(e), 'error');
+    showToast('批处理失败: ' + formatErr(e), 'error');
   } finally {
     state.maskB64 = savedMask;
     state.generating = false;
+    stopKeepAlive();
     state._genParams = null;   // 与单张生成一致: 结束即清, 避免后续保存误用批处理快照
     btn.disabled = false;
     restoreGenerateBtnLabel();
@@ -4335,6 +4404,7 @@ function restoreGenerateBtnLabel() {
 
 function cancelGeneration() {
   state.generating = false;
+  stopKeepAlive();
   state.currentRequestId = null;
   // 中断所有进行中的请求(含 n>1 并发与视频轮询), 并让 await 抛错走 generate() 的 catch/finally
   cancelAllRequests('cancel: 用户取消');
@@ -4698,7 +4768,7 @@ function saveWithPermission(b64, name, src, isUrl) {
         showToast('保存中，请稍候…');
         bridgeInvoke('saveUrlToDirAsync', src, name, state.outputDir)
           .then(function (ok) { showToast(ok ? '已保存到目录' : '保存到目录失败', ok ? 'ok' : 'error'); })
-          .catch(function (e) { showToast('保存失败: ' + e.message, 'error'); });
+          .catch(function (e) { showToast('保存失败: ' + formatErr(e), 'error'); });
       } else {
         const ok = NativeBridge.saveUrlToDir(src, name, state.outputDir);
         showToast(ok ? '已保存到目录' : '保存到目录失败', ok ? 'ok' : 'error');
@@ -4715,7 +4785,7 @@ function saveWithPermission(b64, name, src, isUrl) {
       showToast('保存中，请稍候…');
       bridgeInvoke('saveImageAsync', b64, name)
         .then(function (ok) { showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error'); })
-        .catch(function (e) { showToast('保存失败: ' + e.message, 'error'); });
+        .catch(function (e) { showToast('保存失败: ' + formatErr(e), 'error'); });
     } else {
       const ok = NativeBridge.saveImage(b64, name);
       showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
@@ -4784,7 +4854,7 @@ async function saveResultImage(btnOrSrc, ts) {
         showToast('保存中，请稍候…');
         bridgeInvoke('saveImageAsync', b64, name)
           .then(function (ok) { showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error'); })
-          .catch(function (e) { showToast('保存失败: ' + e.message, 'error'); });
+          .catch(function (e) { showToast('保存失败: ' + formatErr(e), 'error'); });
       } else {
         const ok = NativeBridge.saveImage(b64, name);
         showToast(ok ? '已保存到相册' : '保存到相册失败', ok ? 'ok' : 'error');
@@ -5823,7 +5893,10 @@ function openPreviewEditor() {
 // ===== 通用对话框（替代原生 prompt/confirm）=====
 let _dialogCb = null;
 
-function showInputDialog(title, defaultValue, placeholder, onOk, multiline) {
+/** 输入对话框本体。
+ *  opts.onCancel: 用户点取消/返回键关掉时调用(用来回滚调用方临时改动)
+ *  opts.keepOpen: 回调执行后不自动关闭(调用方要在对话框之上再弹一层, 例如模型抽屉) */
+function showInputDialog(title, defaultValue, placeholder, onOk, multiline, opts) {
   const mask = document.getElementById('dialog');
   const input = document.getElementById('dialogInput');
   const textarea = document.getElementById('dialogTextarea');
@@ -5840,12 +5913,43 @@ function showInputDialog(title, defaultValue, placeholder, onOk, multiline) {
     input.value = defaultValue || '';
     input.placeholder = placeholder || '请输入';
   }
-  _dialogCb = { type: 'input', onOk, multiline };
+  _dialogCb = { type: 'input', onOk, multiline, onCancel: opts && opts.onCancel, keepOpen: !!(opts && opts.keepOpen) };
   mask.classList.remove('hidden');
   setTimeout(() => {
     const el = multiline ? textarea : input;
     el.focus(); el.select();
   }, 50);
+}
+
+/** 关掉输入对话框但不触发取消回滚(抽屉里选完模型后用这个收尾)。
+ *  直接 hide 而不是走 dialogCancel: 后者会调用 onCancel 把刚提交的值回滚掉。 */
+function closeInputDialog() {
+  _dialogCb = null;
+  closeDialog();
+}
+
+/** 整个设置项编辑结束(选完模型 / 抽屉被关掉)后的收尾: 关闭编辑对话框 */
+function endEditDialog() { closeInputDialog(); }
+
+/** 设置项编辑的标准流程: 输入框 → 改完自动探测模型 → 在探测结果里选。
+ *
+ *  原来 LLM/视觉模型的编辑是"填完就关, 什么都不发生": 不重新探测、不展示结果,
+ *  用户不知道值有没有存进去, 也不知道这个 Key 能不能用。
+ *  这里把三步串起来, 并且用 keepOpen 让抽屉能盖在对话框之上 ——
+ *  抽屉会自动聚焦搜索框, 没选模型就关掉时, 底下的对话框原样还在。
+ *
+ *  取消一律回滚到打开前的值: 半保存的配置最容易造成"明明是错的却怎么都改不掉"。 */
+function runEditDialog(title, curValue, placeholder, commit) {
+  const before = curValue || '';
+  let committed = false;
+  showInputDialog(title, before, placeholder, function (v) {
+    const val = (v === null || v === undefined) ? '' : String(v).trim();
+    commit(val);
+    committed = true;
+  }, false, {
+    keepOpen: true,
+    onCancel: function () { if (!committed) commit(before); },
+  });
 }
 
 function showConfirmDialog(title, msg, onOk) {
@@ -5918,15 +6022,26 @@ function dialogOk() {
   }
   if (cb.type === 'input') {
     const el = cb.multiline ? document.getElementById('dialogTextarea') : document.getElementById('dialogInput');
+    if (cb.keepOpen) {
+      // 保持对话框开着: 调用方要在这层之上再弹模型抽屉。
+      // 回调仍要执行完再判定 —— 回调里如果直接关掉了对话框(选完即完成), 这里不重复处理。
+      try { cb.onOk(el.value); } catch (err) { jsLog('E', 'Dialog', '确认回调失败: ' + formatErr(err)); }
+      return;
+    }
     cb.onOk(el.value);
-  } else {
-    cb.onOk();
+    return;
   }
+  cb.onOk();
 }
 
 function dialogCancel() {
+  const cb = _dialogCb;
   _dialogCb = null;
   closeDialog();
+  // 取消必须通知调用方回滚: 否则半保存的临时值会留在 state 里(下次点开看到的是错的)
+  if (cb && typeof cb.onCancel === 'function') {
+    try { cb.onCancel(); } catch (e) { jsLog('E', 'Dialog', '取消回调失败: ' + formatErr(e)); }
+  }
 }
 
 function closeDialog() {
@@ -6772,10 +6887,12 @@ function setLlmConfig(field, value) {
 function editLlmField(field) {
   const cur = field === 'baseUrl' ? state.llmBaseUrl : (field === 'apiKey' ? state.llmApiKey : state.llmModel);
   const placeholder = field === 'baseUrl' ? 'https://api.deepseek.com' : (field === 'apiKey' ? 'sk-...' : 'deepseek-chat / gpt-4o-mini / qwen-plus');
-  showInputDialog(field === 'baseUrl' ? 'LLM Base URL' : (field === 'apiKey' ? 'LLM API Key' : 'LLM 模型'), cur, placeholder, (v) => {
-    if (v === null || v === undefined) return;
+  runEditDialog(field === 'baseUrl' ? 'LLM Base URL' : (field === 'apiKey' ? 'LLM API Key' : 'LLM 模型'), cur, placeholder, (v) => {
     setLlmConfig(field, v.trim());
     showToast('LLM 配置已更新');
+    // 改完立刻显示探测结果: 用户点这一项就是为了"填完能选模型",
+    // 直接关掉对话框什么都不发生等于让操作白做
+    openLlmModelSheet();
   });
 }
 
@@ -6912,14 +7029,10 @@ function editVisionField(field) {
   const cur = field === 'baseUrl' ? state.visionBaseUrl : (field === 'apiKey' ? state.visionApiKey : state.visionModel);
   const placeholder = field === 'baseUrl' ? 'https://api.deepseek.com' : (field === 'apiKey' ? 'sk-...' : 'deepseek-v4-flash-vision-exp / gpt-4o / qwen-vl-plus');
   const title = field === 'baseUrl' ? '视觉模型 Base URL' : (field === 'apiKey' ? '视觉模型 API Key' : '视觉模型');
-  showInputDialog(title, cur, placeholder, function(v) {
-    if (v === null || v === undefined) return;
-    if (field === 'baseUrl') state.visionBaseUrl = v.trim();
-    else if (field === 'apiKey') state.visionApiKey = v.trim();
-    else state.visionModel = v.trim();
-    saveProfiles();
-    renderLlmConfig();
+  runEditDialog(title, cur, placeholder, function(v) {
+    setVisionField(field, v.trim());
     showToast('视觉模型已保存');
+    openVisionModelSheet();   // 同上: 改完立即看探测结果
   });
 }
 
@@ -7011,7 +7124,7 @@ async function __impl_doAiGenerate(topic, cat, count, cfg) {
     renderPrompts();
     showToast('AI 已生成 ' + added.length + ' 条焚决');
   } catch (e) {
-    showToast('AI 生成失败: ' + e.message, 'error');
+    showToast('AI 生成失败: ' + formatErr(e), 'error');
   }
 }
 
@@ -7077,7 +7190,7 @@ function importPrompts() {
           (imported.length - fresh.length > 0 ? '（' + (imported.length - fresh.length) + ' 条重复已跳过）' : '') +
           (dropped > 0 ? '（超出上限 ' + dropped + ' 条已丢弃）' : ''));
       } catch (err) {
-        showToast('导入失败: ' + err.message, 'error');
+        showToast('导入失败: ' + formatErr(err), 'error');
       }
     };
     reader.readAsText(file);

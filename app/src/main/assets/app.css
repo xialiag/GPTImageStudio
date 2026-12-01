@@ -724,14 +724,6 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 .llm-config { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .llm-config .btn-sm { justify-content: flex-start; text-align: left; width: 100%; position: relative; }
 .llm-config .btn-sm > span { font-family: var(--mono, monospace); font-size: 11px; color: var(--accent); }
-.llm-menu { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 50;
-  background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
-  box-shadow: var(--shadow); display: none; max-height: 200px; overflow-y: auto; }
-.llm-menu.open { display: block; }
-.llm-menu button { display: block; width: 100%; text-align: left; padding: 8px 12px; font-size: var(--fs-sm);
-  color: var(--fg-dim); background: none; border: none; cursor: pointer; transition: all var(--dur) var(--ease); }
-.llm-menu button:hover { background: var(--bg-hover); color: var(--fg); }
-.llm-menu button.active { color: var(--accent); background: var(--bg-active); font-weight: 600; }
 
 /* ===== 历史左右分屏对比 ===== */
 .compare-card { width: 100%; max-width: 640px; background: var(--bg-surface); border: 1px solid var(--border);
@@ -869,6 +861,20 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
   animation: none; }
 
 .cs-empty-alt { margin-top: 12px; }
+
+/* 抽屉里的通用内容: LLM / 视觉模型列表(不是图像模型的家族分组形态) */
+.sheet-empty { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.sheet-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 12px 14px; border: none; border-bottom: 1px solid var(--border);
+  background: none; color: var(--fg); font-size: var(--fs-sm); cursor: pointer; }
+.sheet-row:active { background: var(--bg-hover); }
+.sheet-row-manual { color: var(--accent); font-weight: 600; border-bottom: 1px solid var(--border); }
+.sheet-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-family: var(--mono, monospace); font-size: 12px; }
+.sheet-row.active .sheet-row-name { color: var(--accent); font-weight: 600; }
+.sheet-row-check { flex: 0 0 auto; color: var(--accent); }
+.sheet-tip { padding: 14px; color: var(--fg-dim); font-size: var(--fs-sm); line-height: 1.6; }
+.sheet-tip-actions { padding: 0 14px 14px; }
 
 /* 不受支持的模型(MJ 异步任务等): 标灰但保留可选, 方便用户看到全貌 */
 .cs-option.unsupported .cs-opt-name { color: var(--fg-muted); }
