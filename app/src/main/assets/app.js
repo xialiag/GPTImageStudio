@@ -4359,6 +4359,8 @@ function updateTaskStatus(text, type) {
   const badge = document.getElementById('taskStatusBadge');
   const body = document.getElementById('taskStatusBody');
   if (!card) return;
+  // 单行/多行由这里统一决定: 失败态要塞错误详情 + 两个按钮, 必须换行
+  card.classList.toggle('is-multiline', type === 'error');
   if (type === 'idle') {
     badge.textContent = '空闲'; badge.className = 'task-status-badge idle';
     body.textContent = '暂无进行中的任务'; return;
@@ -5116,13 +5118,25 @@ function loadHistory() {
     // 未读到图前不写空 src(空 src 会让浏览器把当前页面 URL 当成图片去加载)
     // 必须转义: src 可能来自 API 返回的 url, 未转义时 url 里的 " 可闭合属性注入 onerror=
     const mediaSrc = escapeHtml(src || '');
+    // 结构: 图片区 + 信息条(提示词一行 + 操作一行)。
+    // 旧实现把收藏/删除/填入全部浮在图片上并各占一个半透明圆, 一张图被 4 个控件切成碎片,
+    // 提示词只能截断成 "Beautiful young wo…"。现在图片干净, 信息条承载全部操作。
     div.innerHTML = `
-      ${isVideo ? '<video src="' + mediaSrc + '" controls playsinline preload="metadata"></video>' : '<img' + (mediaSrc ? ' src="' + mediaSrc + '"' : '') + ' alt="" loading="lazy">'}
-      <span class="hi-badge ${item.isEdit ? 'edit' : (isVideo ? 'video' : 'gen')}">${isVideo ? '视频' : (item.isEdit ? '图生图' : '文生图')}</span>
-      <div class="hi-prompt">${escapeHtml(item.prompt)}</div>
-      <button class="hi-fav ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();toggleFavHistory(${favKey})" title="收藏">${favIcon}</button>
-      <button class="hi-reuse" onclick="event.stopPropagation();reuseHistoryItem(${item.timestamp})" title="填入提示词/参考图/参数到生成页">填入</button>
-      <button class="hi-del" onclick="event.stopPropagation();confirmDeleteHistory(${item.timestamp})">✕</button>`;
+      <div class="hi-media">
+        ${isVideo ? '<video src="' + mediaSrc + '" controls playsinline preload="metadata"></video>' : '<img' + (mediaSrc ? ' src="' + mediaSrc + '"' : '') + ' alt="" loading="lazy">'}
+        <span class="hi-badge ${item.isEdit ? 'edit' : (isVideo ? 'video' : 'gen')}">${isVideo ? '视频' : (item.isEdit ? '图生图' : '文生图')}</span>
+      </div>
+      <div class="hi-info">
+        <div class="hi-prompt-row">
+          <div class="hi-prompt" title="${escapeHtml(item.prompt)}">${escapeHtml(item.prompt)}</div>
+          <span class="hi-time">${escapeHtml(fmtCardTime(item.timestamp))}</span>
+        </div>
+        <div class="hi-actions">
+          <button class="hi-fav ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();toggleFavHistory(${favKey})" title="收藏">${favIcon}</button>
+          <button class="hi-reuse" onclick="event.stopPropagation();reuseHistoryItem(${item.timestamp})">填入</button>
+          <button class="hi-del" onclick="event.stopPropagation();confirmDeleteHistory(${item.timestamp})" title="删除">✕</button>
+        </div>
+      </div>`;
     // 视频封面: 没 poster 时 <video> 显示纯黑, 用户以为生成失败
     if (isVideo && src) {
       const _vd = div.querySelector('video');
@@ -5182,6 +5196,21 @@ function loadHistory() {
     }
   });
   renderRefHistory();
+}
+
+/** 历史卡片的时间戳文案: 今天显示 HH:MM, 更早显示 MM-DD。
+ *  没有它, 同一提示词多次生成的卡片长得一模一样, 用户分不清哪张是哪次。 */
+function fmtCardTime(ts) {
+  const n = Number(ts);
+  if (!n) return '';
+  const d = new Date(n);
+  if (isNaN(d.getTime())) return '';
+  const pad = function (v) { return (v < 10 ? '0' : '') + v; };
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay ? (pad(d.getHours()) + ':' + pad(d.getMinutes()))
+                 : (pad(d.getMonth() + 1) + '-' + pad(d.getDate()));
 }
 
 // 视频封面缓存: 历史里的 <video> 只有 preload=metadata, 不设 poster 时显示黑块
@@ -5264,11 +5293,15 @@ function _histPump() {
       if (job.img && job.img.isConnected) {
         job.img.removeAttribute('src');
         job.img.style.display = 'none';
-        if (!job.el.querySelector('.img-lost')) {
+        // 占位必须放进图片区(.hi-media), 不能挂卡片根节点:
+        // 根节点是 column 布局, 占位会被当成第二个区块塞在图片区下面,
+        // 把卡片撑高一整块, 徽标也浮在一片空白上。
+        const host = job.el.querySelector('.hi-media') || job.el;
+        if (!host.querySelector('.img-lost')) {
           const ph = document.createElement('div');
           ph.className = 'img-lost';
           ph.textContent = '图已丢失';
-          job.el.appendChild(ph);
+          host.appendChild(ph);
         }
       }
     };

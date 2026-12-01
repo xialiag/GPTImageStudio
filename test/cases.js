@@ -1457,9 +1457,115 @@ const keepAliveAroundGenerate = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 历史卡片: 操作在信息条内, 不浮在图片上 ----------
+// 旧卡片把收藏/删除/填入各做成一个半透明黑圆叠在图片上, 一张图被 4 个控件切碎,
+// 提示词只剩 "Beautiful young wo…"。改为: 图片区干净(仅右上角徽标) + 下方信息条。
+const historyCardLayout = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    switchTab('history');
+    await new Promise(function(r){ setTimeout(r, 800); });
+    var card = document.querySelector('#historyGrid .history-item');
+    if (!card) return JSON.stringify({ err: 'no-card' });
+    var media = card.querySelector('.hi-media');
+    var info = card.querySelector('.hi-info');
+    function inMedia(sel){ var e = card.querySelector(sel); return !!(e && media && media.contains(e)); }
+    function inInfo(sel){ var e = card.querySelector(sel); return !!(e && info && info.contains(e)); }
+    // 必须"直接"属于对应的容器, 保证结构与设计一致(操作区独立成行, 不在提示词节点里)
+    function directOf(sel, parent){ var e = card.querySelector(sel); return !!(e && parent && e.parentElement === parent); }
+    var promptCss = getComputedStyle(card.querySelector('.hi-prompt'));
+    return JSON.stringify({
+      hasMedia: !!media,
+      hasInfo: !!info,
+      favInMedia: inMedia('.hi-fav'),
+      delInMedia: inMedia('.hi-del'),
+      reuseInMedia: inMedia('.hi-reuse'),
+      favInInfo: inInfo('.hi-fav'),
+      delInInfo: inInfo('.hi-del'),
+      reuseInInfo: inInfo('.hi-reuse'),
+      badgeInMedia: inMedia('.hi-badge'),
+      lines: promptCss.webkitLineClamp,
+      overflowHidden: promptCss.overflow === 'hidden',
+      actionsDirect: directOf('.hi-actions', info),
+      promptRowDirect: directOf('.hi-prompt-row', info),
+      actionsNotInPromptRow: (function(){
+        var ar = card.querySelector('.hi-actions'), pr = card.querySelector('.hi-prompt-row');
+        return !!(ar && pr && ar.parentElement === pr);
+      })(),
+      mediaDirect: !!(media && media.parentElement === card),
+      timeText: (card.querySelector('.hi-time') || {}).textContent || ''
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(!x.err, '历史卡片应渲染出来: ' + x.err);
+  assert.ok(x.hasMedia && x.hasInfo, '卡片应分为图片区 + 信息条两部分');
+  assert.ok(!x.favInMedia && !x.delInMedia && !x.reuseInMedia,
+    '收藏/删除/填入不能浮在图片上(旧设计的根本问题)');
+  assert.ok(x.favInInfo && x.delInInfo && x.reuseInInfo, '三个操作都应在信息条内');
+  assert.ok(x.badgeInMedia, '类型徽标应留在图片区');
+  assert.ok(x.mediaDirect && x.promptRowDirect && x.actionsDirect,
+    '卡片结构必须是: 图片区 + (提示词行 + 操作行)');
+  assert.ok(!x.actionsNotInPromptRow, '操作行不能塞进提示词行里');
+  assert.equal(String(x.lines), '2', '提示词应显示两行(单行放不下内容)');
+  assert.ok(/^\d{2}:\d{2}$|^\d{2}-\d{2}$/.test(x.timeText),
+    '卡片应显示时间戳(区分同一提示词的多次生成), 实际: "' + x.timeText + '"');
+  assert.ok(x.overflowHidden, '提示词需裁切溢出');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+
+// ---------- 图片丢失占位不能撑高历史卡片 ----------
+// 曾经: 读图失败时占位 <div class="img-lost"> 被 append 到卡片根节点(column 布局),
+// 于是卡片变成"图片区 + 一整个空块", 高度翻倍, 徽标孤零零浮在空白上。
+const lostImagePlaceholder = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    // 读图必定失败: 模拟文件被系统清理
+    window.NativeBridge.readSavedFileAsync = 'fail(id, "no such file")';
+    switchTab('history');
+    await new Promise(function(r){ setTimeout(r, 1200); });
+    var card = document.querySelector('#historyGrid .history-item');
+    if (!card) return JSON.stringify({ err: 'no-card' });
+    var ph = card.querySelector('.img-lost');
+    var media = card.querySelector('.hi-media');
+    var info = card.querySelector('.hi-info');
+    var cardRect = card.getBoundingClientRect();
+    var mediaRect = media ? media.getBoundingClientRect() : null;
+    var infoRect = info ? info.getBoundingClientRect() : null;
+    return JSON.stringify({
+      hasPlaceholder: !!ph,
+      inMedia: !!(ph && media && media.contains(ph)),
+      directChildOfCard: !!(ph && ph.parentElement === card),
+      cardH: Math.round(cardRect.height),
+      mediaH: mediaRect ? Math.round(mediaRect.height) : -1,
+      infoH: infoRect ? Math.round(infoRect.height) : -1,
+      pos: ph ? getComputedStyle(ph).position : ''
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(!x.err, '历史卡片应渲染: ' + x.err);
+  assert.ok(x.hasPlaceholder, '读图失败时必须显示「图已丢失」占位');
+  assert.ok(x.inMedia, '占位必须位于图片区内');
+  assert.ok(!x.directChildOfCard, '占位不能直接挂在卡片根节点上(会撑高卡片)');
+  assert.equal(x.pos, 'absolute', '占位应绝对定位铺满图片区, 实际 position=' + x.pos);
+  // 卡片高度 = 图片区 + 信息条; 占位若参与布局会多出一整块
+  var expect = x.mediaH + x.infoH;
+  assert.ok(Math.abs(x.cardH - expect) <= 3,
+    '卡片高度应等于 图片区+信息条(' + expect + '), 实际 ' + x.cardH);
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['所有 tab 都能渲染', allTabsRender],
+  ['历史卡片: 丢失图占位不撑高', lostImagePlaceholder, {
+    mock: buildMock({ history: [{ timestamp: 1, prompt: 'p', model: 'gpt-image-1', savedPath: '/f/missing.png', format: 'png', mime: 'image/png' }] }),
+  }],
+  ['历史卡片: 操作在信息条内', historyCardLayout, {
+    mock: buildMock({ history: [{ timestamp: 1, prompt: '一位元气甜美少女，双马尾，白色水手服，午后阳光', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' }] }),
+  }],
   ['mime 取自图片自身而非当前设置', mimeNotFromCurrentFormat],
   ['生成结果逐张入库', perImagePersist, {
     mock: buildMock({ handlers: { httpRequest: `(function(){ reply(id, { status: 200, headers: {}, body: JSON.stringify({ output: [{ type: 'image_generation_call', result: 'QUJD' }] }) }); })()` } }),

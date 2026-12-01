@@ -404,50 +404,61 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 .result-actions .btn-sm svg { width: 13px; height: 13px; }
 
 /* ===== 7. 历史 ===== */
-.history-toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .history-count { font-size: var(--fs-sm); color: var(--fg-dim); }
 .history-empty { display: flex; flex-direction: column; align-items: center; gap: 12px;
   padding: 60px 20px; color: var(--fg-muted); font-size: var(--fs-sm); }
 .history-empty svg { width: 48px; height: 48px; opacity: .35; color: var(--accent); }
 .history-empty-hint { font-size: var(--fs-xs); color: var(--fg-muted); margin-top: -6px; }
-.history-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
-.history-item { position: relative; border-radius: var(--radius); overflow: hidden; cursor: pointer;
-  aspect-ratio: 1; background: var(--bg-card); border: 1px solid var(--border);
-  transition: border-color var(--dur) var(--ease); }
+/* ===== 历史卡片 =====
+   图片区保持干净, 只有右上角一个类型徽标; 提示词与操作都在下方信息条。
+   旧实现把收藏/删除/填入浮在图片上, 一张图被 4 个半透明圆切碎, 提示词只剩
+   "Beautiful young wo…"。 */
+.history-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.history-item { display: flex; flex-direction: column; position: relative; overflow: hidden;
+  cursor: pointer; background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease); }
+.history-item:active { transform: scale(.985); }
 .history-item:hover { border-color: var(--accent); }
-.history-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
-/* 底部信息条: 提示词 + 填入按钮同一行, 不再互相覆盖 */
-.history-item .hi-prompt { position: absolute; bottom: 0; left: 0; right: 0;
-  background: linear-gradient(transparent, rgba(0,0,0,.85) 30%); padding: 24px 58px 8px 6px;
-  font-size: var(--fs-xs); color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  pointer-events: none; }
-.history-item .hi-reuse { position: absolute; bottom: 4px; right: 4px; padding: 4px 10px;
-  border-radius: var(--radius-pill); background: rgba(167,139,250,.9); color: #fff; font-size: 10px;
-  font-weight: 600; line-height: 1; display: inline-flex; align-items: center; border: none; cursor: pointer;
-  z-index: 4; }
-.history-item .hi-reuse::after { content: ''; position: absolute; inset: -8px -6px; }
+/* 图片区: 固定 1:1, 视频与图片统一视觉重量 */
+.history-item .hi-media { position: relative; width: 100%; aspect-ratio: 1; overflow: hidden;
+  background: var(--bg-input); }
+.history-item .hi-media img, .history-item .hi-media video {
+  width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 类型徽标: 右上角一个胶囊, 不拦截点击 */
+.history-item .hi-badge { position: absolute; top: 6px; right: 6px; z-index: 2;
+  padding: 2px 7px; border-radius: var(--radius-pill); font-size: 10px; font-weight: 600; line-height: 1.4;
+  color: #fff; background: rgba(0,0,0,.58); backdrop-filter: blur(4px); pointer-events: none; }
+/* 信息条 */
+.history-item .hi-info { display: flex; flex-direction: column; gap: 8px; padding: 8px 9px 9px; }
+.history-item .hi-prompt-row { display: flex; align-items: flex-start; gap: 6px; }
+.history-item .hi-prompt { flex: 1 1 auto; min-width: 0; font-size: var(--fs-xs); color: var(--fg-dim);
+  line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word; min-height: calc(1.35em * 2); }
+/* 时间戳: 区分"同一提示词多次生成"的卡片, 贴右对齐不抢主次 */
+.history-item .hi-time { flex: 0 0 auto; font-size: 10px; color: var(--fg-muted); line-height: 1.35;
+  font-variant-numeric: tabular-nums; }
+.history-item .hi-actions { display: flex; align-items: center; gap: 6px; }
+/* 收藏: 无边框图标按钮, 不再是一个黑圆叠在图片上 */
+.history-item .hi-fav { width: 26px; height: 26px; flex: 0 0 auto; display: inline-flex;
+  align-items: center; justify-content: center; padding: 0; border: none; cursor: pointer;
+  border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted);
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease); }
+.history-item .hi-fav svg { width: 14px; height: 14px; }
+.history-item .hi-fav:active { background: var(--bg-hover); }
+.history-item .hi-fav.faved { color: #FFD700; }
+/* 填入: 主操作, 右对齐吃掉剩余空间保持一行 */
+.history-item .hi-reuse { margin-left: auto; padding: 5px 12px; border-radius: var(--radius-pill);
+  border: none; cursor: pointer; font-size: 11px; font-weight: 600; line-height: 1.3;
+  color: #fff; background: var(--accent); transition: background var(--dur) var(--ease); }
 .history-item .hi-reuse:active { background: var(--accent-hover); }
-/* 触屏设备没有 hover: 删除按钮必须常显, 否则用户永远删不掉历史图 */
-.history-item .hi-del { position: absolute; top: 2px; right: 2px; width: 32px; height: 32px;
-  border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; font-size: 13px;
-  display: flex; align-items: center; justify-content: center; border: none; cursor: pointer;
-  z-index: 3; }
-/* 视觉上保持小圆点, 但命中区扩到 44px(可点) */
-.history-item .hi-del::after { content: ''; position: absolute; inset: -6px; }
-.history-item .hi-del:active { background: var(--error); }
-/* 徽标移到顶部中间, 避开左上收藏与右上删除 */
-.history-item .hi-badge { position: absolute; left: 50%; transform: translateX(-50%); top: 6px;
-  z-index: 2; padding: 1px 7px; border-radius: var(--radius-pill); font-size: 10px; font-weight: 600;
-  color: #fff; background: rgba(0,0,0,.6); pointer-events: none; }
-.history-item .hi-fav { position: absolute; top: 2px; left: 2px; width: 32px; height: 32px;
-  border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; font-size: 11px;
-  display: inline-flex; align-items: center; justify-content: center; border: none; cursor: pointer;
-  z-index: 3; transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease); }
-.history-item .hi-fav::after { content: ''; position: absolute; inset: -6px; }
-.history-item .hi-fav svg { width: 12px; height: 12px; }
-.history-item .hi-fav.faved, .history-item .hi-fav:hover { color: #FFD700; background: rgba(0,0,0,.75); opacity: 1; }
+/* 删除: 触屏没有 hover, 常显但做成低对比的次级操作, 避免误触 */
+.history-item .hi-del { width: 26px; height: 26px; flex: 0 0 auto; display: inline-flex;
+  align-items: center; justify-content: center; padding: 0; border: none; cursor: pointer;
+  border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted);
+  font-size: 12px; transition: color var(--dur) var(--ease), background var(--dur) var(--ease); }
+.history-item .hi-del:active { color: var(--error); background: rgba(251,113,133,.12); }
 .history-item.faved { border-color: rgba(167,139,250,.55); }
-.history-item.faved img { filter: brightness(.93); }
+.history-item.faved .hi-media img { filter: brightness(.93); }
 
 /* ===== 8. 设置 ===== */
 .setting-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
@@ -634,14 +645,36 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 .custom-size-del { font-size: 10px; margin-left: 4px; color: var(--fg-muted); cursor: pointer; }
 .custom-size-del:hover { color: var(--error); }
 
-/* ===== 16. 历史搜索/筛选 ===== */
-.history-search { margin-bottom: 10px; }
-.history-filter-group { display: flex; gap: 4px; }
-.history-filter-btn { font-size: var(--fs-xs); font-weight: 500; color: var(--fg-dim); padding: 4px 10px;
-  border-radius: var(--radius-sm); background: var(--bg-input); border: 1px solid var(--border-light);
-  cursor: pointer; transition: all var(--dur) var(--ease); }
-.history-filter-btn:hover { border-color: var(--fg-dim); color: var(--fg); }
-.history-filter-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+/* ===== 16. 历史搜索/筛选 =====
+   搜索框、分段筛选、导出/导入/清空、统计收在一张卡片里。
+   旧实现是 5 条独立横幅(当前任务/参考图历史/搜索/筛选/统计)一路堆下来,
+   首屏全被工具栏吃掉, 一张图都看不到。 */
+.history-panel { background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px; margin-bottom: 10px; }
+.history-search { position: relative; margin-bottom: 8px; }
+.history-search .hs-icon { position: absolute; left: 11px; top: 50%; transform: translateY(-50%);
+  width: 15px; height: 15px; color: var(--fg-muted); pointer-events: none; }
+.history-search .hs-input { width: 100%; background: var(--bg-input); border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm); padding: 9px 12px 9px 33px; font-size: var(--fs-sm); color: var(--fg);
+  outline: none; transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+.history-search .hs-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.history-search .hs-input::placeholder { color: var(--fg-muted); }
+.history-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* 分段控件: 连成一体, 选中的一段填充强调色 */
+.history-filter-group { display: flex; gap: 2px; padding: 2px; border-radius: var(--radius-pill);
+  background: var(--bg-input); flex: 0 1 auto; min-width: 0; }
+.history-filter-btn { font-size: var(--fs-xs); font-weight: 500; color: var(--fg-dim); padding: 5px 11px;
+  border-radius: var(--radius-pill); background: none; border: none; cursor: pointer;
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease); white-space: nowrap; }
+.history-filter-btn:active { color: var(--fg); }
+.history-filter-btn.active { background: var(--accent); color: #fff; }
+.history-actions { display: flex; gap: 4px; flex: 0 0 auto; }
+.history-actions .icon-btn-sm { width: 28px; height: 28px; background: none; border: none; }
+.history-actions .history-clear:active { color: var(--error); }
+.history-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.history-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: none;
+  background: none; cursor: pointer; font-size: var(--fs-xs); color: var(--accent); font-weight: 500; }
 
 /* ===== 17. 历史上下文菜单 ===== */
 .history-menu { position: fixed; z-index: 300; background: var(--bg-surface); border: 1px solid var(--border);
@@ -797,16 +830,17 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 .perm-status.no { color: var(--warn); }
 
 /* ===== 历史页当前任务状态 ===== */
-.task-status-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 10px 12px; margin-bottom: 10px; }
-.task-status-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
-.task-status-label { font-size: var(--fs-xs); color: var(--fg-dim); font-weight: 600; }
-.task-status-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: var(--radius-pill); }
+/* 单行状态条: 徽标在左, 文案紧跟。空闲态只有一行高, 不再占一块卡片 */
+.task-status-card { display: flex; align-items: center; gap: 8px; background: var(--bg-card);
+  border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; margin-bottom: 10px; }
+.task-status-badge { flex: 0 0 auto; font-size: 11px; font-weight: 600; padding: 2px 8px;
+  border-radius: var(--radius-pill); }
 .task-status-badge.idle { color: var(--fg-dim); background: var(--bg-input); }
 .task-status-badge.running { color: var(--accent); background: var(--accent-soft); }
 .task-status-badge.done { color: var(--success); background: rgba(110,231,160,.12); }
 .task-status-badge.error { color: var(--error); background: rgba(251,113,133,.12); }
-.task-status-body { font-size: var(--fs-sm); color: var(--fg); line-height: 1.5; word-break: break-word; }
+.task-status-body { flex: 1 1 auto; min-width: 0; font-size: var(--fs-sm); color: var(--fg-dim);
+  line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* ===== 启动加载蒙层 ===== */
 .boot-loading { position: fixed; inset: 0; z-index: 9999; background: var(--bg);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
@@ -892,11 +926,14 @@ body.ai-busy .prompt-get,
 body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { body.ai-busy::before { animation: none; background: var(--accent); } }
 
-/* 任务状态卡: 失败时的错误详情 + 重试按钮 */
+/* 任务状态卡: 空闲/进行中是一行; 失败时才换成多行(错误详情 + 重试/忽略)。
+   原来这里无条件 column, 把单行状态条也拉成竖排, 徽标和文案各占一行且居中。 */
 .task-err-text { display: block; white-space: pre-wrap; word-break: break-word;
   max-height: 120px; overflow-y: auto; }
 .task-retry { margin-top: 8px; align-self: flex-start; }
-.task-status-card { display: flex; flex-direction: column; }
+.task-status-card.is-multiline { flex-direction: column; align-items: stretch; }
+.task-status-card.is-multiline .task-status-body { white-space: normal; overflow: visible; color: var(--fg); }
+.task-status-card.is-multiline .task-status-badge { align-self: flex-start; }
 
 /* 单工作区: 栏更紧凑(降低 34px 常驻带来的首屏挤压) */
 .ws-bar-single { height: 30px; padding: 0 8px; border-bottom-color: transparent; }
@@ -939,6 +976,8 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
   width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
   background: var(--bg-input); color: var(--fg-dim); font-size: var(--fs-xs);
 }
+/* 卡片里的占位要绝对定位铺满图片区, 而不是参与 column 布局把卡片撑高 */
+.history-item .hi-media .img-lost { position: absolute; inset: 0; }
 
 /* 参考图历史批量管理 */
 .ref-history-item.manage { cursor: pointer; }
