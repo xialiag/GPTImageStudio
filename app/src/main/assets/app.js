@@ -1647,9 +1647,11 @@ function loadPersistedSettings() {
   // 清理历史遗留的失效收藏(收藏的图已不存在时会一直占存储并在 UI 上显示空白收藏)
   try {
     const h = getHistory();
-    const tsSet = new Set(h.map(function (x) { return x.timestamp; }));
+    // 新记录用 id 收藏, 老记录用 timestamp: 两种键都算有效
+    const keySet = new Set();
+    h.forEach(function (x) { keySet.add(x.id || x.timestamp); keySet.add(x.timestamp); });
     const before = state.favHistory.length;
-    state.favHistory = state.favHistory.filter(function (t) { return tsSet.has(t); });
+    state.favHistory = state.favHistory.filter(function (t) { return keySet.has(t); });
     if (state.favHistory.length !== before) safeSetItem('gpt_favHistory', JSON.stringify(state.favHistory));
   } catch (e) {}
 
@@ -2653,11 +2655,18 @@ function importHistory() {
         const data = JSON.parse(ev.target.result);
         if (!Array.isArray(data)) throw new Error('格式错误');
         const existing = getHistory();
+        // 去重键: 有 id 用 id, 否则用 timestamp(老数据)。
+        // 只用 timestamp 会把"同一毫秒生成的几张图"误判成重复, 导入时直接丢掉。
+        // 导入进来的记录补一个 id, 后续删除/收藏才有稳定键。
+        const keyOf = function (h) { return h && h.id ? h.id : 't' + (h && h.timestamp); };
         const seen = new Set();
         const deduped = [];
         data.concat(existing).forEach(h => {
-          if (seen.has(h.timestamp)) return;
-          seen.add(h.timestamp);
+          if (!h) return;
+          const k = keyOf(h);
+          if (seen.has(k)) return;
+          seen.add(k);
+          if (!h.id && typeof h.timestamp === 'number') h.id = newHistoryId();
           deduped.push(h);
         });
         // 上限与 saveToHistory 一致(120): 存 500 条会让 localStorage 更快超配额
@@ -2667,8 +2676,8 @@ function importHistory() {
           return;
         }
         // 实际新进历史条数(去重 + 截断后)
-        const beforeTs = new Set(existing.map(h => h.timestamp));
-        const added = trimmed.filter(h => !beforeTs.has(h.timestamp)).length;
+        const beforeTs = new Set(existing.map(keyOf));
+        const added = trimmed.filter(h => !beforeTs.has(keyOf(h))).length;
         const overflow = deduped.length > 120;
         loadHistory();
         showToast('已导入 ' + added + ' 条记录' + (overflow ? '（超出上限部分已丢弃）' : ''));
@@ -4306,6 +4315,15 @@ function snapshotGenParams() {
 }
 
 /** 构造一条历史记录(供逐张保存与批量保存共用, 避免字段清单两处漂移) */
+/** 历史记录的稳定唯一键。
+ *  timestamp 用 Date.now() 生成, 并发生成(n>1)时多张图会落在同一毫秒 ——
+ *  回填落盘路径时按 timestamp 查找会命中别人的记录, 把别的图覆盖成带 b64 的旧副本
+ *  (实测并发 10 张有 8 张的 b64 清不掉、savedPath 也没回填)。 */
+let _historySeq = 0;
+function newHistoryId() {
+  return 'h' + Date.now().toString(36) + '_' + (++_historySeq) + '_' + Math.random().toString(36).slice(2, 6);
+}
+
 function historyItemOf(img, prompt, isEdit, paramSnap) {
   // 优先用生成开始时快照的参数(state._genParams), 避免生成期间用户改参数导致历史失真
   const p = paramSnap || state._genParams || snapshotGenParams();
@@ -4323,6 +4341,7 @@ function historyItemOf(img, prompt, isEdit, paramSnap) {
     // 比例/时长/fps 还停在当前值, 生成结果跟当初那条不是一回事
     videoDuration: p.videoDuration, videoRatio: p.videoRatio, videoFps: p.videoFps,
     timestamp: Date.now(), isEdit: !!isEdit,
+    id: newHistoryId(),
   };
 }
 
@@ -5055,7 +5074,10 @@ async function saveToHistory(item) {
     if (hadB64) delete item.b64;
     _historyWriteQueue = _historyWriteQueue.then(function () {
       const history = getHistory();
-      const idx = history.findIndex(h => h.timestamp === item.timestamp);
+      // 按 id 精确定位: 并发时多条记录 timestamp 相同, 按 timestamp 会改错条目
+      const idx = item.id
+        ? history.findIndex(h => h.id === item.id)
+        : history.findIndex(h => h.timestamp === item.timestamp && !h.id);
       if (idx < 0) return;                     // 已被用户删掉, 不必复活
       history[idx] = item;                     // 用最新字段(含 savedPath)覆盖同一条
       safeSetItem('gpt_history', JSON.stringify(history));
@@ -5139,7 +5161,7 @@ function loadHistory() {
     }
     if (!src && !pendingRead) return;
 
-    const favKey = item.timestamp;
+    const favKey = historyKey(item);
     const isFav = state.favHistory.includes(favKey);
     const favIcon = isFav
       ? '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>'
@@ -5148,6 +5170,7 @@ function loadHistory() {
     const div = document.createElement('div');
     div.className = 'history-item' + (isFav ? ' faved' : '');
     div.setAttribute('data-ts', item.timestamp);
+    if (item.id) div.setAttribute('data-id', item.id);
     // 未读到图前不写空 src(空 src 会让浏览器把当前页面 URL 当成图片去加载)
     // 必须转义: src 可能来自 API 返回的 url, 未转义时 url 里的 " 可闭合属性注入 onerror=
     const mediaSrc = escapeHtml(src || '');
@@ -5165,9 +5188,9 @@ function loadHistory() {
           <span class="hi-time">${escapeHtml(fmtCardTime(item.timestamp))}</span>
         </div>
         <div class="hi-actions">
-          <button class="hi-fav ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();toggleFavHistory(${favKey})" title="收藏">${favIcon}</button>
-          <button class="hi-reuse" onclick="event.stopPropagation();reuseHistoryItem(${item.timestamp})">填入</button>
-          <button class="hi-del" onclick="event.stopPropagation();confirmDeleteHistory(${item.timestamp})" title="删除">✕</button>
+          <button class="hi-fav ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();toggleFavHistory(${JSON.stringify(favKey)})" title="收藏">${favIcon}</button>
+          <button class="hi-reuse" onclick="event.stopPropagation();reuseHistoryItem(${JSON.stringify(favKey)})">填入</button>
+          <button class="hi-del" onclick="event.stopPropagation();confirmDeleteHistory(${JSON.stringify(favKey)})" title="删除">✕</button>
         </div>
       </div>`;
     // 视频封面: 没 poster 时 <video> 显示纯黑, 用户以为生成失败
@@ -5555,9 +5578,9 @@ function clearRefHistory() {
 }
 
 // 确认后删除历史项（防误点）
-function confirmDeleteHistory(ts) {
+function confirmDeleteHistory(key) {
   showConfirmDialog('删除历史', '确定删除这条历史记录？此操作不可撤销。', () => {
-    deleteHistoryByTs(ts);
+    deleteHistoryByTs(key);
   });
 }
 
@@ -5586,19 +5609,25 @@ function commitFileDelete(item) {
   });
 }
 
-function deleteHistoryByTs(ts) {
+function deleteHistoryByTs(key) {
   const history = getHistory();
-  const idx = history.findIndex(h => h.timestamp === ts);
+  // 按 id 精确定位(并发时 timestamp 会撞); 老记录没有 id 才回退 timestamp
+  let idx = -1;
+  if (typeof key === 'string') idx = history.findIndex(h => h.id === key);
+  if (idx < 0) idx = history.findIndex(h => String(h.timestamp) === String(key));
   if (idx < 0) return;
   const item = history[idx];
   history.splice(idx, 1);
   // 同步清掉收藏里的这条(否则收藏列表永远指向已删记录, 且长期占用存储)
-  const fi = state.favHistory.indexOf(ts);
-  if (fi >= 0) { state.favHistory.splice(fi, 1); safeSetItem('gpt_favHistory', JSON.stringify(state.favHistory)); }
+  [historyKey(item), item.timestamp].forEach(function (k) {
+    const fi = state.favHistory.indexOf(k);
+    if (fi >= 0) state.favHistory.splice(fi, 1);
+  });
+  safeSetItem('gpt_favHistory', JSON.stringify(state.favHistory));
   safeSetItem('gpt_history', JSON.stringify(history));
-  animateRemoveHistory(ts);
+  animateRemoveHistory(item.id || item.timestamp);
   vibrate(30);
-  scheduleFileDelete(item, ts);
+  scheduleFileDelete(item, item.id || item.timestamp);
 }
 
 /** 推迟删文件并给一次撤销机会; 期间再删别的 → 上一笔立即提交, 不累积待删项 */
@@ -5623,8 +5652,17 @@ function undoLastHistoryDelete() {
   const ts = _pendingDelete.ts;
   _pendingDelete = null;
   const history = getHistory();
-  // 极端情况: 期间又从别处恢复了同一条 → 不要插重复
-  if (history.some(function (h) { return h.timestamp === ts; })) return;
+  // 极端情况: 期间又从别处恢复了同一条 → 不要插重复。
+  // 判重必须认 id: 同毫秒生成的几张图 timestamp 相同, 老记录(无 id)更是直接撞在一起,
+  // 用 timestamp 判重会把"另一条同样时间戳的记录"当成自己, 撤销直接失败(实测删了恢复不回来)。
+  // 这里比较的是"同一个对象"和id, 而不是时间戳。
+  const uniqKey = item.id || null;
+  const dup = history.some(function (h) {
+    if (uniqKey) return h.id === uniqKey;
+    // 老记录没有 id: 只能按对象身份 + 时间戳 + 内容(提示词/落盘路径)判重
+    return h === item || (h.timestamp === item.timestamp && h.savedPath === item.savedPath && h.prompt === item.prompt);
+  });
+  if (dup) return;
   history.push(item);
   history.sort(function (a, b) { return (b.timestamp || 0) - (a.timestamp || 0); });
   safeSetItem('gpt_history', JSON.stringify(history));
@@ -5636,12 +5674,15 @@ function undoLastHistoryDelete() {
 function animateRemoveHistory(ts) {
   const grid = document.getElementById('historyGrid');
   if (!grid) return;
-  const el = grid.querySelector('.history-item[data-ts="' + ts + '"]');
+  let el = grid.querySelector('.history-item[data-id="' + ts + '"]');
+  if (!el) el = grid.querySelector('.history-item[data-ts="' + ts + '"]');
   if (!el) return;
   // FLIP: 记录其它项当前位置
   const others = Array.prototype.slice.call(grid.querySelectorAll('.history-item')).filter(function(x) { return x !== el; });
+  // FLIP 用唯一键: 同毫秒记录的 data-ts 相同, 直接用会让所有卡片的旧位置互相覆盖、动画错位
+  const domKey = function (x) { return x.getAttribute('data-id') || x.getAttribute('data-ts'); };
   const firstPos = {};
-  others.forEach(function(x) { firstPos[x.getAttribute('data-ts')] = x.getBoundingClientRect().top; });
+  others.forEach(function(x) { firstPos[domKey(x)] = x.getBoundingClientRect().top; });
   // 删除项淡出
   el.style.transition = 'opacity .25s ease, transform .25s ease';
   el.style.opacity = '0';
@@ -5651,7 +5692,7 @@ function animateRemoveHistory(ts) {
     const removedTop = el.getBoundingClientRect().top;
     el.remove();
     grid.querySelectorAll('.history-item').forEach(function(x) {
-      const oldTop = firstPos[x.getAttribute('data-ts')];
+      const oldTop = firstPos[domKey(x)];
       if (oldTop === undefined) return;
       const newTop = x.getBoundingClientRect().top;
       const delta = oldTop - newTop;
@@ -5665,6 +5706,23 @@ function animateRemoveHistory(ts) {
       setTimeout(function() { x.style.transition = ''; }, 260);
     });
   }, 250);
+}
+
+/** 历史记录的对外键: 新记录用 id(并发安全), 老记录没有 id 时回退 timestamp。
+ *  收藏/删除/复用/动画全部走这个键 —— 并发生成时多条记录 timestamp 相同,
+ *  用 timestamp 会删错/收藏错别人的记录。 */
+function historyKey(item) {
+  if (!item) return null;
+  return item.id || item.timestamp;
+}
+function findHistoryByKey(key) {
+  const history = getHistory();
+  if (key === null || key === undefined) return null;
+  // id 是字符串(h开头), timestamp 是数字: 两种都能精确匹配
+  let item = history.find(h => h.id && h.id === key);
+  if (!item) item = history.find(h => String(h.timestamp) === String(key) && !h.id);
+  if (!item) item = history.find(h => String(h.timestamp) === String(key));   // 兜底: 老 UI 传 timestamp
+  return item || null;
 }
 
 // 收藏 / 取消收藏历史图片
@@ -5682,9 +5740,8 @@ function toggleFavHistory(ts) {
 }
 
 // ===== 复用历史项 → 回填生成页(提示词+参数+参考图) =====
-async function reuseHistoryItem(ts) {
-  const history = getHistory();
-  const item = history.find(h => h.timestamp === ts);
+async function reuseHistoryItem(key) {
+  const item = findHistoryByKey(key);
   if (!item) { showToast('未找到该历史记录', 'error'); return; }
   // 提示词
   const promptInput = document.getElementById('promptInput');
@@ -5797,7 +5854,8 @@ async function openHistoryCompare(item, src) {
     state.historyCompareA = { item, src };
     // 高亮已选的 A 卡片, 让用户知道"已选了一张, 等第二张"
     document.querySelectorAll('.history-item.compare-a').forEach(function (el) { el.classList.remove('compare-a'); });
-    const el = document.querySelector('.history-item[data-ts="' + item.timestamp + '"]');
+    let el = item.id ? document.querySelector('.history-item[data-id="' + item.id + '"]') : null;
+    if (!el) el = document.querySelector('.history-item[data-ts="' + item.timestamp + '"]');
     if (el) el.classList.add('compare-a');
     showToast('已选 A，再长按另一张图进行对比');
     return;

@@ -2063,12 +2063,183 @@ const historyFilters = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 并发保存: 回填不能改错记录 ----------
+// 用户可见后果: 同一毫秒生成的多张图, timestamp 相同; 回填 savedPath 时按 timestamp
+// 查找会命中别人的记录 —— 实测并发 10 张有 8 张的 b64 清不掉(每条几 MB 的 localStorage
+// 炸弹), 且 savedPath 没写回, 重启后这些图变成"图已丢失"。
+const concurrentSaveBackfill = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    localStorage.setItem('gpt_history','[]');
+    window.NativeBridge.saveToPrivateDirAsync = function(rid){
+      window.__reply(rid, { result: '/files/x' + Math.random().toString(36).slice(2) + '.png' });
+    };
+    for (var i = 0; i < 10; i++) {
+      saveToHistory(historyItemOf({ b64:'QUJD', mime:'image/png' }, 'p' + i, false, null));
+    }
+    await sleep(2500);
+    var h = JSON.parse(localStorage.getItem('gpt_history')||'[]');
+    return JSON.stringify({
+      count: h.length,
+      withB64: h.filter(function(x){ return !!x.b64; }).length,
+      withPath: h.filter(function(x){ return !!x.savedPath; }).length,
+      uniqueIds: new Set(h.map(function(x){ return x.id; })).size,
+      allHaveId: h.every(function(x){ return !!x.id; })
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.count, 10, '10 条记录都应保留');
+  assert.equal(x.withB64, 0, '每条都落盘后必须清掉 b64(否则 localStorage 迅速超配额), 实际残留 ' + x.withB64);
+  assert.equal(x.withPath, 10, '每条都必须回填 savedPath, 实际 ' + x.withPath);
+  assert.ok(x.allHaveId, '每条记录都应有唯一 id');
+  assert.equal(x.uniqueIds, 10, '并发保存的 id 必须唯一, 实际只有 ' + x.uniqueIds + ' 个');
+  page.assertNoPageErrors();
+};
+
+// ---------- 同毫秒的多条记录: 删除只删目标 ----------
+const deleteByIdNotTimestamp = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    // 三条 timestamp 完全相同(模拟并发), 但 id 不同
+    var TS = 1700000000000;
+    var items = [1,2,3].map(function(i){
+      return { id: 'hx_' + i, timestamp: TS, prompt: '同毫秒' + i, savedPath: '/f/' + i + '.png', format:'png', mime:'image/png' };
+    });
+    localStorage.setItem('gpt_history', JSON.stringify(items));
+    switchTab('history');
+    await sleep(400);
+    var cards = document.querySelectorAll('#historyGrid .history-item').length;
+    confirmDeleteHistory('hx_2');
+    showConfirmDialog && document.getElementById('dialogOkBtn') && document.getElementById('dialogOkBtn').click();
+    await sleep(300);
+    var left = JSON.parse(localStorage.getItem('gpt_history')||'[]');
+    return JSON.stringify({ cards: cards, left: left.length, ids: left.map(function(h){ return h.id; }) });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.cards, 3, '三条同毫秒记录都应渲染出来');
+  assert.equal(x.left, 2, '删除 1 条后应剩 2 条, 实际 ' + x.left);
+  assert.ok(x.ids.indexOf('hx_2') < 0, '被删的必须是指定的那条(hx_2)');
+  assert.ok(x.ids.indexOf('hx_1') >= 0 && x.ids.indexOf('hx_3') >= 0, '其它两条不能被误删');
+  page.assertNoPageErrors();
+};
+
+// ---------- 收藏按 id 独立: 同毫秒记录互不影响 ----------
+const favoriteByIdIndependent = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var TS = 1700000000000;
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { id: 'ha', timestamp: TS, prompt: 'A', savedPath: '/f/a.png', format:'png', mime:'image/png' },
+      { id: 'hb', timestamp: TS, prompt: 'B', savedPath: '/f/b.png', format:'png', mime:'image/png' }
+    ]));
+    state.favHistory = [];
+    toggleFavHistory('ha');
+    var after1 = state.favHistory.slice();
+    toggleFavHistory('hb');
+    var after2 = state.favHistory.slice();
+    toggleFavHistory('ha');       // 取消 A 的收藏
+    var after3 = state.favHistory.slice();
+    // 渲染侧: 卡片上的收藏态必须按各自的 key 显示(只看数据层抓不到渲染用错键)
+    state.favHistory = ['ha'];
+    loadHistory();
+    var cards = Array.prototype.slice.call(document.querySelectorAll('#historyGrid .history-item'));
+    var favOf = {};
+    cards.forEach(function (c) {
+      var p = (c.querySelector('.hi-prompt') || {}).textContent || '';
+      var f = c.querySelector('.hi-fav');
+      favOf[p] = !!(f && f.classList.contains('faved'));
+    });
+    return JSON.stringify({ after1: after1, after2: after2, after3: after3, favOf: favOf });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.after1, ['ha'], '收藏 A 只应记录 A 的 id');
+  assert.equal(x.after2.length, 2, 'A、B 应各自独立收藏');
+  assert.equal(x.after3, ['hb'], '取消 A 的收藏后 B 应保留');
+  assert.equal(x.favOf['A'], true, '卡片 A 应显示已收藏');
+  assert.equal(x.favOf['B'], false, '卡片 B 不应被带上收藏态(同毫秒也不能串)');
+  page.assertNoPageErrors();
+};
+
+
+// ---------- 同毫秒记录: 撤销删除必须能恢复(不能被误判为"已存在") ----------
+const undoDeleteSameMs = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var TS = 1700000000000;
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { id: 'u1', timestamp: TS, prompt: '甲', savedPath:'/f/1.png', format:'png', mime:'image/png' },
+      { id: 'u2', timestamp: TS, prompt: '乙', savedPath:'/f/2.png', format:'png', mime:'image/png' }
+    ]));
+    switchTab('history');
+    await sleep(400);
+    confirmDeleteHistory('u2');
+    document.getElementById('dialogOkBtn').click();
+    await sleep(300);
+    var afterDel = JSON.parse(localStorage.getItem('gpt_history')||'[]');
+    // 撤销: 必须能恢复 u2(甲还在, timestamp 相同 —— 旧实现按 timestamp 判重会拒绝恢复)
+    undoLastHistoryDelete();
+    await sleep(300);
+    var afterUndo = JSON.parse(localStorage.getItem('gpt_history')||'[]');
+    return JSON.stringify({
+      afterDel: afterDel.map(function(h){return h.id;}),
+      afterUndo: afterUndo.map(function(h){return h.id;}).sort()
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.afterDel, ['u1'], '删除后应只剩 u1');
+  assert.equal(x.afterUndo, ['u1', 'u2'], '撤销必须把 u2 恢复回来(同毫秒不能误判为已存在)');
+  page.assertNoPageErrors();
+};
+
+// ---------- 老记录(无 id, 时间戳相同)撤销删除也要能恢复 ----------
+// 判重按 timestamp 时, 另一条同时间戳的记录会被当成"自己已存在", undo 直接 return。
+const undoDeleteLegacySameTs = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var TS = 1700000000000;
+    // 老数据: 没有 id 字段, 两条记录时间戳相同
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: TS, prompt: '老甲', savedPath:'/f/1.png', format:'png', mime:'image/png' },
+      { timestamp: TS, prompt: '老乙', savedPath:'/f/2.png', format:'png', mime:'image/png' }
+    ]));
+    switchTab('history');
+    await sleep(400);
+    confirmDeleteHistory(TS);
+    document.getElementById('dialogOkBtn').click();
+    await sleep(300);
+    var afterDel = JSON.parse(localStorage.getItem('gpt_history')||'[]');
+    undoLastHistoryDelete();
+    await sleep(300);
+    var afterUndo = JSON.parse(localStorage.getItem('gpt_history')||'[]');
+    return JSON.stringify({
+      afterDel: afterDel.length,
+      afterUndo: afterUndo.length,
+      prompts: afterUndo.map(function(h){ return h.prompt; }).sort()
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.afterDel, 1, '删除后应剩 1 条');
+  assert.equal(x.afterUndo, 2, '撤销必须恢复成 2 条(老记录同时间戳不能被误判为重复)');
+  assert.equal(x.prompts, ['老乙', '老甲'], '两条记录都应回来');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['所有 tab 都能渲染', allTabsRender],
   ['历史卡片: 丢失图占位不撑高', lostImagePlaceholder, {
     mock: buildMock({ history: [{ timestamp: 1, prompt: 'p', model: 'gpt-image-1', savedPath: '/f/missing.png', format: 'png', mime: 'image/png' }] }),
   }],
+  ['同毫秒记录撤销删除能恢复', undoDeleteSameMs],
+  ['老记录同时间戳撤销也能恢复', undoDeleteLegacySameTs],
+  ['并发保存: 回填不改错记录', concurrentSaveBackfill],
+  ['同毫秒记录按 id 精确删除', deleteByIdNotTimestamp],
+  ['收藏按 id 独立不串台', favoriteByIdIndependent],
   ['中断时已拿到的图进历史', interruptedStillsSaved, {
     mock: buildMock({}),
   }],
