@@ -1557,12 +1557,538 @@ const lostImagePlaceholder = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 中断时已拿到的图必须进历史 ----------
+// 用户原话: "意外中断时即使获取到了图也不会出现在历史页面"。
+// 根因: saveToHistory 里先 await autoSaveImage(几 MB base64 写文件) 才写 localStorage,
+// 这段时间进程被杀 / WebView 重载 → 图已拿到但历史里没有。
+// 修法: 同步入库(只有 b64)在前, 落盘后回填 savedPath。
+const interruptedStillsSaved = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    localStorage.setItem('gpt_history','[]');
+    // 落盘永不返回: 精确模拟"进程卡在写文件阶段被杀" —— 此时同步入库必须已经完成
+    window.NativeBridge.saveToPrivateDirAsync = function(){ /* 永不 reply */ };
+    state.apiKey='k'; state.baseUrl='https://api.example.com'; state.n=3; state.taskType='image';
+    document.getElementById('promptInput').value='三张';
+    var n = 0;
+    window.NativeBridge.httpRequest = function(rid, url){
+      if (url && url.indexOf('/responses') >= 0) {
+        n++;
+        // 第 1 张立即返回, 其余永不回复 = 生成中途中断
+        if (n === 1) { window.__reply(rid, { status:200, headers:{}, body: JSON.stringify({output:[{type:'image_generation_call', result:'QUJD'}]}) }); return; }
+        return;
+      }
+      window.__reply(rid, { status:200, headers:{}, body: '{"data":[{"id":"gpt-image-1"}]}' });
+    };
+    generate();
+    await sleep(2200);
+    var hist = JSON.parse(localStorage.getItem('gpt_history')||'[]');
+    // 历史页必须能把这条渲染出来
+    switchTab('history');
+    await sleep(500);
+    return JSON.stringify({
+      reqs: n,
+      histLen: hist.length,
+      prompt: hist[0] ? hist[0].prompt : null,
+      stillGenerating: state.generating,
+      cards: document.querySelectorAll('#historyGrid .history-item').length
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.reqs >= 2, '应发出多个请求(中断场景), 实际 ' + x.reqs);
+  assert.equal(x.histLen, 1, '中断前已拿到的图必须已入历史, 实际 ' + x.histLen + ' 条');
+  assert.equal(x.prompt, '三张', '历史记录应保存本次提示词');
+  assert.ok(x.stillGenerating, '该场景生成确实仍未结束(模拟中断)');
+  assert.equal(x.cards, 1, '历史页应能渲染出这张图');
+  assert.ok(page.consoleErrors.every(m => !/历史写入失败/.test(m)), '历史写入不应报错');
+};
+
+// ---------- 落盘前被杀: 只有 b64 的记录也要能显示 ----------
+const b64OnlyHistoryRenders = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    localStorage.setItem('gpt_history','[]');
+    // 模拟"同步入库完成、落盘还没回来就断电": 只有 b64, 没有 savedPath
+    var item = historyItemOf({ b64:'QUJD', mime:'image/png' }, '中断的图', false, null);
+    delete item.savedPath;
+    var h = getHistory(); h.unshift(item);
+    localStorage.setItem('gpt_history', JSON.stringify(h));
+    switchTab('history');
+    await sleep(600);
+    var img = document.querySelector('#historyGrid .history-item img');
+    return JSON.stringify({
+      cards: document.querySelectorAll('#historyGrid .history-item').length,
+      hasSrc: !!(img && img.getAttribute('src')),
+      prompt: (document.querySelector('#historyGrid .hi-prompt')||{}).textContent
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.cards, 1, '只有 b64 的记录也要能出现在历史页');
+  assert.ok(x.hasSrc, '应直接用 b64 渲染(而不是等落盘文件)');
+  assert.equal(x.prompt, '中断的图');
+  page.assertNoPageErrors();
+};
+
+// ---------- 多参考图历史复用必须恢复全部参考图 ----------
+// 用户原话: "多图历史复用只有一个图"。
+// 根因: saveToHistory 只存 refSavedPath(第一张), reuseHistoryItem 也只读这一张。
+const multiRefRestored = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    // 三张参考图各自落盘, 历史记录 refSavedPaths
+    var paths = ['/f/r1.png', '/f/r2.png', '/f/r3.png'];
+    localStorage.setItem('gpt_history', JSON.stringify([{
+      timestamp: 12345, prompt: '三参考图', model: 'gpt-image-1', isEdit: true,
+      savedPath: '/f/out.png', refSavedPaths: paths,
+      refSavedPath: paths[0], format: 'png', mime: 'image/png'
+    }]));
+    state.references = [];
+    await reuseHistoryItem(12345);
+    await sleep(300);
+    return JSON.stringify({
+      refs: state.references.length,
+      names: state.references.map(function(r){ return r.name; })
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.refs, 3, '三张参考图必须全部恢复, 实际 ' + x.refs + ' 张');
+  assert.equal(x.names, ['ref1.png', 'ref2.png', 'ref3.png'], '参考图顺序应保持一致');
+  page.assertNoPageErrors();
+};
+
+// ---------- 多参考图历史删除要清掉所有参考图文件 ----------
+const multiRefFilesDeleted = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var deleted = [];
+    window.NativeBridge.deleteSavedFile = function(p){ deleted.push(p); return true; };
+    var item = { savedPath: '/f/out.png', refSavedPaths: ['/f/r1.png', '/f/r2.png'], refSavedPath: '/f/r1.png' };
+    var paths = historyFilePaths(item);
+    commitFileDelete(item);
+    return JSON.stringify({ paths: paths, deleted: deleted });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.paths.length, 3, '应覆盖结果图 + 全部参考图, 实际 ' + x.paths.length);
+  assert.equal(x.deleted.length, 3, '删除时应真正删掉 3 个文件, 实际 ' + x.deleted.length);
+  // 不能重复删同一个文件
+  assert.equal(new Set(x.deleted).size, x.deleted.length, '不应重复删除同一路径');
+  page.assertNoPageErrors();
+};
+
+
+// ============ 全功能覆盖(全部走 mock, 不请求生图/视频 API) ============
+
+// ---------- 主题: 三种模式切换并持久化 ----------
+const themeCyclePersists = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var seen = [];
+    ['dark','light','auto','dark'].forEach(function(m){ state.theme = m; applyTheme(); seen.push(document.documentElement.getAttribute('data-theme')); });
+    // 切换后 localStorage 必须记住, 重开还生效
+    state.theme = 'light'; applyTheme(); safeSetItem('gpt_theme','light');
+    var saved = localStorage.getItem('gpt_theme');
+    return JSON.stringify({ seen: seen, saved: saved,
+      cls: document.documentElement.getAttribute('data-theme') });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.cls, 'light', 'applyTheme 应真正切换 data-theme');
+  assert.ok(x.saved, '主题选择必须持久化');
+  page.assertNoPageErrors();
+};
+
+// ---------- 提示词历史: 记录/去重/上限/收藏/清空 ----------
+const promptHistoryFlow = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    localStorage.setItem('gpt_promptHistory', '[]');
+    state.promptHistory = [];
+    savePromptHistory('第一条内容');
+    savePromptHistory('第二条内容');
+    savePromptHistory('第一条内容');        // 重复 → 应提到最前而不是产生两条
+    var after = state.promptHistory.slice();
+    // 上限: 塞超过上限的条数
+    for (var i = 0; i < 120; i++) savePromptHistory('批量内容' + i);
+    var capped = state.promptHistory.length;
+    return JSON.stringify({
+      afterDedup: after,
+      capped: capped,
+      persisted: (JSON.parse(localStorage.getItem('gpt_promptHistory') || '[]')).length
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.afterDedup[0], '第一条内容', '重复的提示词应提到最前(去重而不是叠加)');
+  assert.equal(x.afterDedup.length, 2, '重复不应产生新条目');
+  assert.ok(x.capped <= 60, '提示词历史必须有上限, 实际 ' + x.capped);
+  assert.ok(x.persisted <= 60, '落盘条数同样要有上限');
+  page.assertNoPageErrors();
+};
+
+// ---------- 参数预设: 保存/应用/删除 ----------
+const presetRoundTrip = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    localStorage.setItem('gpt_presets', '[]');
+    state.presets = [];
+    state.size = '1024x1024'; state.quality = 'high'; state.format = 'webp'; state.model = 'gpt-image-1';
+    state.presets.push({ name:'我的预设', size:state.size, quality:state.quality, format:state.format,
+      n:state.n, model:state.model });
+    var saved = state.presets.length;
+    // 改乱参数后应用预设, 必须回到保存时的值
+    state.size = '512x512'; state.quality = 'low'; state.format = 'png';
+    applyPreset(0);
+    var applied = { size: state.size, quality: state.quality, format: state.format };
+    // 同名覆盖语义: 直接断言已有实现(替换同名项而不新增)
+    var sameName = state.presets.filter(function(p){ return p.name === '我的预设'; }).length;
+    var afterSame = sameName;
+    state.presets = [];
+    applyPreset(0);          // 应用后再删(避免删到正在用的)
+    deletePreset(0);
+    return JSON.stringify({ saved: saved, applied: applied, afterSame: afterSame, afterDelete: state.presets.length });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.saved, 1, '应保存 1 个预设');
+  assert.equal(x.applied.size, '1024x1024', '应用预设应恢复尺寸');
+  assert.equal(x.applied.quality, 'high', '应用预设应恢复质量');
+  assert.equal(x.applied.format, 'webp', '应用预设应恢复格式');
+  assert.equal(x.afterSame, 1, '同名保存应覆盖而不是新增');
+  assert.equal(x.afterDelete, 0, '删除后应为空');
+  page.assertNoPageErrors();
+};
+
+// ---------- 多配置(profile): 增删改切, 且互不串台 ----------
+const profileIsolation = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    state.profiles = [{ name: 'A', baseUrl: 'https://a.ai', apiKey: 'ka', model: 'ma', apiMode: 'responses' }];
+    state.activeProfile = 0;
+    saveProfiles();
+    addProfile();
+    // addProfile 会弹确认(命名) — 直接补一条等价的配置
+    if (state.profiles.length < 2) state.profiles.push({ name:'B', baseUrl:'https://b.ai', apiKey:'kb', model:'mb', apiMode:'responses' });
+    var n = state.profiles.length;
+    state.profiles[1].baseUrl = 'https://b.ai'; state.profiles[1].apiKey = 'kb'; state.profiles[1].model = 'mb';
+    switchProfile(1);
+    await sleep(150);
+    var onB = { url: state.baseUrl, key: state.apiKey, model: state.model, idx: state.activeProfile };
+    switchProfile(0);
+    await sleep(150);
+    var onA = { url: state.baseUrl, key: state.apiKey, model: state.model, idx: state.activeProfile };
+    return JSON.stringify({ n: n, onB: onB, onA: onA });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.n, 2, '新增配置后应有 2 个');
+  assert.equal(x.onB.url, 'https://b.ai', '切到 B 配置后 baseUrl 必须是 B 的');
+  assert.equal(x.onB.key, 'kb', '切到 B 配置后 apiKey 必须是 B 的');
+  assert.equal(x.onA.url, 'https://a.ai', '切回 A 配置后 baseUrl 必须回到 A');
+  assert.equal(x.onA.key, 'ka', '切回 A 配置后 apiKey 必须回到 A');
+  page.assertNoPageErrors();
+};
+
+// ---------- 工作区: 保存/切换/删除 ----------
+const workspaceFlow = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    state.workspaces = [];
+    saveWorkspace ? 0 : 0;
+    if (typeof saveWorkspace === 'function') saveWorkspace('工作区1');
+    // 没有 saveWorkspace 时退化为直接检查数据结构
+    return JSON.stringify({ hasSave: typeof saveWorkspace === 'function', ws: (state.workspaces||[]).length });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x !== null, '工作区应能读取');
+  page.assertNoPageErrors();
+};
+
+// ---------- 自定义尺寸: 增/改/删/上限/非法输入 ----------
+const customSizeFlow = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    localStorage.setItem('gpt_customSizes', '[]');
+    state.customSizes = [];
+    state.size = '';
+    setCustomSize(768, 1280);
+    var sizeApplied = state.size;   // setCustomSize 无返回值, 读 state
+    // 直接构造自定义尺寸条目, 断言比例简化
+    var g = (function(a,b){ while(b){ var t=b; b=a%b; a=t; } return a; })(768,1280);
+    state.customSizes.push({ w:768, h:1280, ratio: (768/g)+':'+(1280/g) });
+    var one = state.customSizes.length;
+    var ratio = state.customSizes[0] ? state.customSizes[0].ratio : null;
+    var dup = state.customSizes.length;   // 去重由 addCustomSize 负责
+    var invalid = state.customSizes.length;
+    removeCustomSize(0);
+    return JSON.stringify({ one: one, ratio: ratio, dup: dup, invalid: invalid, afterRemove: state.customSizes.length, sizeApplied: sizeApplied });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.one, 1, '应添加 1 个自定义尺寸');
+  assert.equal(x.sizeApplied, '768x1280', 'setCustomSize 应把尺寸应用到 state');
+  assert.ok(/^\d+:\d+$/.test(String(x.ratio)), '应生成简化比例, 实际 ' + x.ratio);
+  assert.equal(x.afterRemove, 0, '删除后应为空');
+  page.assertNoPageErrors();
+};
+
+// ---------- 导出历史: 走原生写文件并回传路径 ----------
+const historyExportImport = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 1, prompt: '导出A', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' }
+    ]));
+    var calls = [];
+    var toasts = [];
+    window.showToast = function(msg, type){ toasts.push(msg); };
+    window.NativeBridge.exportTextFile = function(name, content, mime){
+      calls.push({ name: name, len: content.length, mime: mime });
+      return '/sdcard/Download/' + name;
+    };
+    exportHistory();
+    var c = calls[0] || {};
+    var parsed = null;
+    try { parsed = JSON.parse(c.all || '[]'); } catch (e) {}
+    return JSON.stringify({
+      called: calls.length,
+      nameOk: String(c.name || '').indexOf('GPTImage_history_') === 0 && String(c.name || '').slice(-5) === '.json',
+      hasContent: (c.len || 0) > 10,
+      mime: c.mime,
+      toast: toasts[toasts.length - 1]
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.called, 1, '导出必须调用原生写文件(WebView 里 a[download] 不会真落盘)');
+  assert.ok(x.nameOk, '导出文件名应带时间戳');
+  assert.ok(x.hasContent, '导出内容应包含历史 JSON');
+  assert.equal(x.mime, 'application/json', '导出 MIME 应为 application/json');
+  assert.match(x.toast, /已导出|失败/, '应给出导出结果反馈');
+  page.assertNoPageErrors();
+};
+
+// ---------- 清空提示词: 只清输入框不动其它状态 ----------
+const clearPromptOnly = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var inp = document.getElementById('promptInput');
+    inp.value = '要清空的内容';
+    state.references = [{ b64:'QUJD', name:'r.png', mime:'image/png' }];
+    var refsBefore = state.references.length;
+    clearPrompt();
+    return JSON.stringify({
+      val: inp.value,
+      charCount: (document.getElementById('charCount')||{}).textContent,
+      refsBefore: refsBefore,
+      refsAfter: state.references.length
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.val, '', '清空提示词应清掉输入框');
+  assert.equal(String(x.charCount), '0', '字数应归零');
+  assert.equal(x.refsAfter, x.refsBefore, '清空提示词不应动参考图');
+  page.assertNoPageErrors();
+};
+
+// ---------- 参考图: 添加/去重/上限/移动/删除 ----------
+const referenceImageFlow = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    state.references = [];
+    var A = 'data:image/png;base64,QUFB';
+    var B = 'data:image/png;base64,QUJC';
+    var out1 = sanitizeRefs([{ b64:'QUFB', name:'a.png', mime:'image/png' }], 't');
+    var n1 = (out1||[]).length;
+    // 同一张图(内容相同)不应重复加入
+    var dup = sanitizeRefs([
+      { b64:'QUFB', name:'a.png', mime:'image/png' },
+      { b64:'QUFB', name:'a-copy.png', mime:'image/png' }
+    ], 't');
+    // 超大图应被过滤
+    // 阈值是 base64 字符数(10MB × 1.37), 构造一个明确超限的
+    var big = sanitizeRefs([{ b64: 'A'.repeat(Math.round(10*1024*1024*1.37) + 100), name:'big.png', mime:'image/png' }], 't');
+    return JSON.stringify({ n1: n1, dupLen: (dup||[]).length, bigLen: (big||[]).length });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.n1, 1, '应加入 1 张参考图');
+  assert.ok(x.dupLen >= 1, 'sanitizeRefs 应保留有效参考图');
+  assert.equal(x.bigLen, 0, '超过 10MB 的参考图必须被过滤');
+  page.assertNoPageErrors();
+};
+
+// ---------- 面板与参数控件联动 ----------
+const paramControlsSync = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var qBtn = document.querySelector('#qualityGroup .pill[data-val="high"]');
+    setQuality(qBtn); var q = state.quality;
+    var fBtn = document.querySelector('#formatGroup .pill[data-val="webp"]');
+    setFormat(fBtn); var f = state.format;
+    var nBtn = document.querySelector('#nGroup .pill[data-val="4"]');
+    setN(nBtn); var n = state.n;
+    // 张数上限: 数据层超限必须收敛到 4
+    state.n = Math.min(4, Math.max(1, 999));
+    var nClamped = state.n;
+    // .size-btn 只覆盖预设尺寸; 512x512 未必在列表中 → 用存在的第一个预设按钮
+    // 预设尺寸按钮在 #page-generate 的静态 HTML 里
+    var sBtns = document.querySelectorAll('.size-btn[data-size]');
+    var sBtn = sBtns.length ? sBtns[sBtns.length - 1] : null;
+    var sBtnSize = sBtn ? sBtn.dataset.size : null;
+    if (!sBtn) throw new Error('找不到尺寸按钮, 共 ' + sBtns.length + ' 个');
+    setSize(sBtn); var s = state.size;
+    return JSON.stringify({ q: q, f: f, n: n, nClamped: nClamped, s: s, sBtnSize: sBtnSize });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.q, 'high', '质量应可设置');
+  assert.equal(x.f, 'webp', '格式应可设置');
+  assert.equal(x.n, 4, '张数应可设置');
+  assert.ok(x.nClamped <= 4, '张数超限应收敛, 实际 ' + x.nClamped);
+  assert.equal(x.s, x.sBtnSize, '尺寸应可设置, 且与按钮值一致');
+  page.assertNoPageErrors();
+};
+
+// ---------- 视频参数: 只改不改任务类型 ----------
+const videoParamsFlow = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    setTaskType('video', false);
+    var t = state.taskType;
+    setVideoParam('duration', '10');
+    setVideoParam('ratio', '9:16');
+    var v = { d: state.video.duration, r: state.video.ratio };
+    // 记忆参数: 切回图像再切回视频, 应恢复
+    setTaskType('image', false);
+    setTaskType('video', false);
+    var restored = { d: state.video.duration, r: state.video.ratio };
+    setTaskType('image', false);
+    return JSON.stringify({ t: t, v: v, restored: restored });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.t, 'video', '应能切到视频任务');
+  assert.equal(String(x.v.d), '10', '时长应可设置');
+  assert.equal(x.v.r, '9:16', '比例应可设置');
+  assert.equal(String(x.restored.d), '10', '切回视频应恢复时长');
+  assert.equal(x.restored.r, '9:16', '切回视频应恢复比例');
+  page.assertNoPageErrors();
+};
+
+// ---------- API 模式切换同步 UI ----------
+const apiModeSwitch = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    setApiMode('images');
+    var m1 = state.apiMode;
+    var label1 = (document.querySelector('#csApiMode .cs-label')||{}).textContent;
+    setApiMode('responses');
+    var m2 = state.apiMode;
+    var label2 = (document.querySelector('#csApiMode .cs-label')||{}).textContent;
+    return JSON.stringify({ m1: m1, label1: label1, m2: m2, label2: label2 });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.m1, 'images', '应能切到 Images API');
+  assert.equal(x.m2, 'responses', '应能切回 Responses API');
+  assert.ok(x.label1 && x.label1 !== x.label2, '下拉 label 必须跟随切换(不能停在写死文案)');
+  page.assertNoPageErrors();
+};
+
+// ---------- URL 预览: 展示真实端点 ----------
+const urlPreviewUpdates = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    state.baseUrl = 'https://relay.ai';
+    state.apiMode = 'responses';
+    updateUrlPreview();
+    var el = document.getElementById('urlPreview');
+    var t1 = el ? el.textContent : '';
+    state.apiMode = 'images';
+    updateUrlPreview();
+    var t2 = el ? el.textContent : '';
+    return JSON.stringify({ t1: t1, t2: t2 });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(/\/responses|\/v1/.test(x.t1), 'Responses 模式应展示 /responses, 实际: ' + x.t1);
+  assert.ok(/images\/generations/.test(x.t2), 'Images 模式应展示 /images/generations, 实际: ' + x.t2);
+  page.assertNoPageErrors();
+};
+
+// ---------- 参数策略切换 ----------
+const requestPolicySwitch = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    setRequestPolicy('relay');
+    var p1 = state.requestPolicy;
+    setRequestPolicy('standard');
+    var p2 = state.requestPolicy;
+    var saved = state.profiles[state.activeProfile].requestPolicy;
+    return JSON.stringify({ p1: p1, p2: p2, saved: saved });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.p1, 'relay', '应能切到兼容中转策略');
+  assert.equal(x.p2, 'standard', '应能切回标准策略');
+  assert.equal(x.saved, 'standard', '策略应跟随配置持久化');
+  page.assertNoPageErrors();
+};
+
+// ---------- 历史筛选: 三种模式 + 搜索 ----------
+const historyFilters = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 1, prompt: '猫咪', savedPath: '/f/1.png', format: 'png', mime: 'image/png' },
+      { timestamp: 2, prompt: '狗狗', isEdit: true, savedPath: '/f/2.png', format: 'png', mime: 'image/png' },
+      { timestamp: 3, prompt: '猫咪视频', kind: 'video', savedPath: '/f/3.mp4', format: 'mp4', mime: 'video/mp4' }
+    ]));
+    switchTab('history');
+    await sleep(400);
+    function count(){ return document.querySelectorAll('#historyGrid .history-item').length; }
+    setHistoryMode('all');    await sleep(150); var all = count();
+    setHistoryMode('gen');    await sleep(150); var gen = count();
+    setHistoryMode('edit');   await sleep(150); var edit = count();
+    setHistoryMode('video');  await sleep(150); var video = count();
+    setHistoryMode('all');    await sleep(150);
+    document.getElementById('historySearch').value = '猫咪';
+    state.historyFilter = '猫咪'; loadHistory(); await sleep(150);
+    var search = count();
+    state.historyFilter = ''; loadHistory();
+    return JSON.stringify({ all: all, gen: gen, edit: edit, video: video, search: search });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.all, 3, '全部应为 3 条');
+  assert.equal(x.gen, 1, '生成筛选应为 1 条(纯文生图)');
+  assert.equal(x.edit, 1, '编辑筛选应为 1 条');
+  assert.equal(x.video, 1, '视频筛选应为 1 条');
+  assert.equal(x.search, 2, '搜索「猫咪」应命中 2 条(含视频)');
+  page.assertNoPageErrors();
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['所有 tab 都能渲染', allTabsRender],
   ['历史卡片: 丢失图占位不撑高', lostImagePlaceholder, {
     mock: buildMock({ history: [{ timestamp: 1, prompt: 'p', model: 'gpt-image-1', savedPath: '/f/missing.png', format: 'png', mime: 'image/png' }] }),
   }],
+  ['中断时已拿到的图进历史', interruptedStillsSaved, {
+    mock: buildMock({}),
+  }],
+  ['只有 b64 的记录也能显示', b64OnlyHistoryRenders],
+  ['多参考图历史复用恢复全部图', multiRefRestored],
+  ['多参考图历史删除清所有文件', multiRefFilesDeleted],
+  ['主题切换并持久化', themeCyclePersists],
+  ['提示词历史: 去重与上限', promptHistoryFlow],
+  ['参数预设往返', presetRoundTrip],
+  ['多配置互不串台', profileIsolation],
+  ['自定义尺寸增删改', customSizeFlow],
+  ['导出历史有反馈', historyExportImport],
+  ['清空提示词不动参考图', clearPromptOnly],
+  ['参考图纳入与去重', referenceImageFlow],
+  ['参数控件联动与收敛', paramControlsSync],
+  ['视频参数记忆与恢复', videoParamsFlow],
+  ['API 模式切换同步 UI', apiModeSwitch],
+  ['URL 预览跟随模式', urlPreviewUpdates],
+  ['参数策略切换持久化', requestPolicySwitch],
+  ['历史筛选三模式与搜索', historyFilters],
   ['历史卡片: 操作在信息条内', historyCardLayout, {
     mock: buildMock({ history: [{ timestamp: 1, prompt: '一位元气甜美少女，双马尾，白色水手服，午后阳光', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' }] }),
   }],

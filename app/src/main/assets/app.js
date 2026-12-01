@@ -4987,31 +4987,16 @@ function getHistory() {
 async function saveToHistory(item) {
   // 参考图必须在第一个 await 之前同步快照: 批处理每张图会临时改 state.references 并在
   // finally 里还原, 一旦在这里 await 过, 读到的就是下一张(或空)的参考图 → 历史"对比原图"全部错配。
-  const refSnapshot = (state.references && state.references[0]) ? state.references[0] : null;
-  // 生成即自动落盘到应用私有目录(免权限, 一直保留; 用户删历史才删) — 异步, 不阻塞 UI
-  await autoSaveImage(item);
-  // 编辑(图生图)时记录用到的参考原图, 供历史页"对比原图"用(即使参考图之后被删)
-  if (item.isEdit && refSnapshot && hasNativeBridge() && NativeBridge.saveToPrivateDirAsync) {
-    try {
-      // 加随机后缀: 同一毫秒内多次保存会撞名(参考图历史用的是 ref_ts_rand, 两者也应区分)
-      const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' +
-        (refSnapshot.mime === 'image/jpeg' ? 'jpg' : 'png');
-      const refPath = await bridgeInvoke('saveToPrivateDirAsync', refSnapshot.b64, refName).catch(() => '');
-      if (refPath) { item.refSavedPath = refPath; state.lastEditRefSavedPath = refPath; }
-    } catch (e) {}
-  }
-  // 落盘成功 → 把 base64 填入读图缓存(生成后切历史页立即显示, 无需重读文件)
-  if (item.savedPath && item.b64) {
-    _fileImageCacheSet(item.savedPath, 'data:' + (item.mime || ('image/' + (item.format || 'png'))) + ';base64,' + item.b64);
-  }
-  // 图生图参考原图同样填缓存(供"原图对比"快速显示)
-  if (item.refSavedPath && refSnapshot) {
-    _fileImageCacheSet(item.refSavedPath, 'data:' + (refSnapshot.mime || 'image/png') + ';base64,' + refSnapshot.b64);
-  }
-  // 已有落盘文件则不存大 base64(只存路径), 避免 localStorage 超配额
-  if (item.savedPath) { delete item.b64; }
-  // 读-改-写必须串行: 并发生成(n>1)或生成中触发其它保存时, 交错读写会互相覆盖丢记录,
-  // 而被覆盖那条的落盘文件仍在私有目录 → 变成无法从 UI 删除的孤儿文件
+  // 多参考图要全量快照: 原来只取 [0], 图生图用了 3 张参考图, 复用这条历史时只恢复第一张。
+  const refSnapshots = (state.references || []).filter(r => r && r.b64);
+  const refSnapshot = refSnapshots[0] || null;   // 兼容老字段: 首张仍写 refSavedPath
+
+  // ★ 先同步入库, 再落盘。
+  //   原顺序是 await autoSaveImage(几 MB base64 写文件) 之后才写历史: 这段时间里
+  //   进程被杀 / WebView 重载, 图虽然已经拿到但历史里什么都没有 —— 用户看到的
+  //   正是"意外中断时即使获取到了图也不会出现在历史页面"。
+  //   localStorage 的写入是同步的, 放在最前面就能保证"拿到图 = 历史里有记录"。
+  //   代价是这条记录暂时只有 b64 没有 savedPath, 落盘成功后回填路径(见下)。
   _historyWriteQueue = _historyWriteQueue.then(function () {
     const history = getHistory();
     history.unshift(item);
@@ -5031,6 +5016,54 @@ async function saveToHistory(item) {
     // 之后所有 .then 都不再执行 —— 表现是"生成成功但历史再也不记录", 极难排查
     try { jsLog('E', 'History', '历史写入失败: ' + (e && e.message)); } catch (_) {}
   });
+  // 记录此刻已进历史; 后续落盘失败也不影响它出现在列表里(b64 兜底渲染)
+  const queued = _historyWriteQueue;
+
+  // 生成即自动落盘到应用私有目录(免权限, 一直保留; 用户删历史才删) — 异步, 不阻塞 UI
+  await autoSaveImage(item);
+
+  // 编辑(图生图)时记录用到的参考原图, 供历史页"对比原图"用(即使参考图之后被删)
+  if (item.isEdit && refSnapshots.length && hasNativeBridge() && NativeBridge.saveToPrivateDirAsync) {
+    item.refSavedPaths = [];
+    for (let i = 0; i < refSnapshots.length; i++) {
+      const snap = refSnapshots[i];
+      try {
+        const refName = 'ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '_' + i + '.' +
+          (snap.mime === 'image/jpeg' ? 'jpg' : 'png');
+        const refPath = await bridgeInvoke('saveToPrivateDirAsync', snap.b64, refName).catch(() => '');
+        if (refPath) item.refSavedPaths.push(refPath);
+      } catch (e) {}
+    }
+    if (item.refSavedPaths.length) {
+      item.refSavedPath = item.refSavedPaths[0];   // 旧字段保持可用
+      state.lastEditRefSavedPath = item.refSavedPath;
+    }
+  }
+  // 落盘成功 → 把 base64 填入读图缓存(生成后切历史页立即显示, 无需重读文件)
+  if (item.savedPath && item.b64) {
+    _fileImageCacheSet(item.savedPath, 'data:' + (item.mime || ('image/' + (item.format || 'png'))) + ';base64,' + item.b64);
+  }
+  // 图生图参考原图同样填缓存(供"原图对比"快速显示)
+  if (item.refSavedPath && refSnapshot) {
+    _fileImageCacheSet(item.refSavedPath, 'data:' + (refSnapshot.mime || 'image/png') + ';base64,' + refSnapshot.b64);
+  }
+  // 已有落盘文件则不存大 base64(只存路径), 避免 localStorage 超配额。
+  // 这里是"就地更新同一条记录": 只改这一条, 不动其它记录, 且同样串到写队列上,
+  // 否则并发 n>1 时这里的读-改-写会把别的记录覆盖掉。
+  if (item.savedPath || item.refSavedPaths) {
+    const hadB64 = !!item.b64;
+    if (hadB64) delete item.b64;
+    _historyWriteQueue = _historyWriteQueue.then(function () {
+      const history = getHistory();
+      const idx = history.findIndex(h => h.timestamp === item.timestamp);
+      if (idx < 0) return;                     // 已被用户删掉, 不必复活
+      history[idx] = item;                     // 用最新字段(含 savedPath)覆盖同一条
+      safeSetItem('gpt_history', JSON.stringify(history));
+    }).catch(function (e) {
+      try { jsLog('E', 'History', '历史回填落盘路径失败: ' + (e && e.message)); } catch (_) {}
+    });
+  }
+  await queued;
   return _historyWriteQueue;
 }
 
@@ -5533,11 +5566,21 @@ function confirmDeleteHistory(ts) {
 // 历史删除会连带删掉落盘文件, 属于不可逆损失 —— 误触一次图就没了。
 let _pendingDelete = null;
 
+/** 一条历史记录占用的全部落盘文件: 结果图 + 所有参考原图。
+ *  原来只算 refSavedPath 一张 → 多参考图的历史删除后, 其余参考图文件永久留在私有目录。 */
+function historyFilePaths(item) {
+  if (!item) return [];
+  const out = [];
+  if (item.savedPath) out.push(item.savedPath);
+  if (Array.isArray(item.refSavedPaths)) out.push.apply(out, item.refSavedPaths);
+  else if (item.refSavedPath) out.push(item.refSavedPath);
+  return out.filter(Boolean);
+}
+
 /** 真正删文件(撤销窗口结束后) */
 function commitFileDelete(item) {
   if (!item || !hasNativeBridge() || !NativeBridge.deleteSavedFile) return;
-  [item.savedPath, item.refSavedPath].forEach(function (pth) {
-    if (!pth) return;
+  historyFilePaths(item).forEach(function (pth) {
     try { NativeBridge.deleteSavedFile(pth); } catch (e) {}
     invalidateFileCache(pth);
   });
@@ -5677,21 +5720,28 @@ async function reuseHistoryItem(ts) {
   // 模型不在当前分类列表里(中转已下架等) → 回落, 避免发给上游报错
   const usable = state.taskType === 'video' ? state.videoModels : state.imageModels;
   if (usable.length && !usable.includes(state.model)) state.model = usable[0];
-  // 参考图(图生图时记录 refSavedPath); mime 从 data URL 头解析, 不再一律当 png
+  // 参考图(图生图时记录 refSavedPaths 多张 / 老记录只有 refSavedPath 单张); mime 从 data URL 头解析
+  const refPaths = (item.refSavedPaths && item.refSavedPaths.length)
+    ? item.refSavedPaths.slice()
+    : (item.refSavedPath ? [item.refSavedPath] : []);
   const newRefs = [];
-  if (item.refSavedPath) {
-    const dataUrl = await cachedReadFile(item.refSavedPath);
-    if (dataUrl) {
-      const m = /^data:([^;]+);base64,(.*)$/.exec(dataUrl);
-      newRefs.push(m ? { b64: m[2], name: 'ref.' + (m[1] === 'image/jpeg' ? 'jpg' : 'png'), mime: m[1] }
-                     : { b64: dataUrl.split(',')[1] || dataUrl, name: 'ref.png', mime: 'image/png' });
-    }
+  for (let i = 0; i < refPaths.length; i++) {
+    const dataUrl = await cachedReadFile(refPaths[i]);
+    if (!dataUrl) continue;
+    const m = /^data:([^;]+);base64,(.*)$/.exec(dataUrl);
+    newRefs.push(m ? { b64: m[2], name: 'ref' + (i + 1) + '.' + (m[1] === 'image/jpeg' ? 'jpg' : 'png'), mime: m[1] }
+                   : { b64: dataUrl.split(',')[1] || dataUrl, name: 'ref' + (i + 1) + '.png', mime: 'image/png' });
   }
   if (item.isEdit) {
     // 图生图记录: 参考图是这次生成的一部分, 必须跟着复用(读不到就清空并告知原图已丢失,
-    // 否则会静默变成纯文生图, 结果完全不是用户预期)
+    // 否则会静默变成纯文生图, 结果完全不是用户预期)。
+    // 原来只恢复 refSavedPath 单张 → 用了 3 张参考图的历史, 点"填入"后只剩 1 张, 结果完全不同。
     state.references = sanitizeRefs(newRefs, '历史记录中的参考图');
-    if (!state.references.length) showToast('该记录的参考原图已丢失，将按文生图复现', 'warn');
+    if (!state.references.length) {
+      showToast('该记录的参考原图已丢失，将按文生图复现', 'warn');
+    } else if (refPaths.length > state.references.length) {
+      showToast('参考图已恢复 ' + state.references.length + '/' + refPaths.length + ' 张（其余原图已丢失）', 'warn');
+    }
   } else if (!state.references.length) {
     // 文生图记录本来就没有参考图 —— 不动用户当前已选的参考图
   } else {
@@ -5719,8 +5769,7 @@ function clearHistory() {
     const all = getHistory();
     if (hasNativeBridge() && NativeBridge.deleteSavedFile) {
       all.forEach(function (h) {
-        [h.savedPath, h.refSavedPath].forEach(function (pth) {
-          if (!pth) return;
+        historyFilePaths(h).forEach(function (pth) {
           try { NativeBridge.deleteSavedFile(pth); } catch (e) {}
           invalidateFileCache(pth);
         });
