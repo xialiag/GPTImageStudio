@@ -737,6 +737,16 @@ function pickCustomSelect(opt, type) {
     applyModelCapabilities();
     var drvSel = driverOf(state.modelMeta[value]);
     if (drvSel === 'mj_async') showToast('Midjourney 为异步任务模型，本项目不支持直接出图', 'warn');
+    // 按模型自动切到正确的 API 形态: nano banana 走 chat、imagen 走 images、gpt-image 走 responses。
+    // 不切的话用户选了 Gemini 模型却停在 responses 上, 请求必然打错端点。
+    var _sug = suggestedApiMode(value);
+    if (_sug && _sug !== state.apiMode) {
+      state.apiMode = _sug;
+      saveProfiles();
+      syncCustomSelect('csApiMode', 'apiMode', _sug);
+      updateUrlPreview();
+      showToast('已自动切换为 ' + (_sug === 'chat' ? 'Chat Completions' : (_sug === 'images' ? 'Images' : 'Responses')) + ' API（该模型要求的端点）', 'ok');
+    }
     jsLog('I', 'Model', '设置后 state.model=' + state.model + ' driver=' + drvSel);
   } else if (type === 'apiMode') {
     setApiMode(value);
@@ -798,6 +808,28 @@ function classifyModelMeta(m) {
   return 'other';
 }
 // 端点协议 → 驱动名 (决定 请求端点/body/轮询 方式)
+/** 按模型推断该用哪种 apiMode(依据实际端点能力, 不是猜):
+ *  · new-api 的 ConvertImageRequest 只给 imagen* 放行 /v1/images/generations
+ *  · Gemini 系(nano-banana / gemini-*-image) 走 /v1/chat/completions
+ *  · OpenAI gpt-image 走 /v1/responses
+ *  · 中转若给了端点标签(image-generation / openai-response / gemini) 则优先按标签
+ * 返回 null 表示无法判断, 调用方保持用户当前选择。 */
+function suggestedApiMode(id) {
+  const meta = state.modelMeta[id] || {};
+  const eps = ((meta.supported_endpoint_types || []).join('|')).toLowerCase();
+  const tags = String(meta.tags || '').toLowerCase();
+  const hay = (String(id || '') + '|' + eps + '|' + tags).toLowerCase();
+  if (/image-generation/.test(eps)) return 'images';
+  if (/openai-response/.test(eps)) return 'responses';
+  if (/^imagen/i.test(id)) return 'images';
+  if (/nano-banana|gemini[-_ .]*\d|gemini.*image|imagen.*image/i.test(hay)) return 'chat';
+  if (/^gpt-image|dall-e|dall·e/i.test(hay)) return 'responses';
+  if (/seedream|flux|qwen-image|qwen_image|wanx|cogview|sdxl|kolors|hunyuan-image|krea|z-image|midjourney|^mj/i.test(hay)) return 'images';
+  // 端点标签里只有对话类协议 → chat; 但必须排除图像/视频, 否则会把视频模型误判
+  if (/(^|\|)(openai|gemini|anthropic)(\||$)/.test(eps) && !/video|image|绘画|图像/i.test(hay)) return 'chat';
+  return null;
+}
+
 function driverOf(m) {
   const s = ((m && m.supported_endpoint_types) || []).join(',');
   const id = ((m && m.id) || '');

@@ -1045,6 +1045,35 @@ const chatApiParsesImages = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 37. 选模型时自动切到该模型要求的 API 形态 ----------
+// 依据: new-api 只给 imagen* 放行 images; Gemini 系走 chat; gpt-image 走 responses。
+// 不自动切的话, 用户选了 nano banana 却停在 responses 上, 请求必然打错端点。
+const apiModeAutoRoute = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`JSON.stringify({
+    nano: suggestedApiMode('gemini-2.5-flash-image'),
+    nano2: suggestedApiMode('nano-banana'),
+    imagen: suggestedApiMode('imagen-4.0-generate-001'),
+    gpt: suggestedApiMode('gpt-image-1'),
+    seedream: suggestedApiMode('doubao-seedream-3-0-t2i'),
+    flux: suggestedApiMode('flux-1.1-pro'),
+    klingVideo: suggestedApiMode('kling-video'),
+    unknown: suggestedApiMode('some-unknown-model-xyz')
+  })`);
+  const x = JSON.parse(r);
+  assert.equal(x.nano, 'chat', 'gemini-2.5-flash-image 应走 chat');
+  assert.equal(x.nano2, 'chat', 'nano-banana 应走 chat');
+  assert.equal(x.imagen, 'images', 'imagen 应走 images');
+  assert.equal(x.gpt, 'responses', 'gpt-image 应走 responses');
+  assert.equal(x.seedream, 'images', 'seedream 应走 images');
+  assert.equal(x.flux, 'images', 'flux 应走 images');
+  assert.equal(x.klingVideo, null, '视频模型不应被路由到图像端点');
+  assert.equal(x.unknown, null, '未知模型应保持用户当前选择');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2386,6 +2415,7 @@ const CASES = [
   ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
   ['画布: 旋转后蒙版跟随', canvasRotateKeepsMaskAligned],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
+  ['选模型自动切 API 形态', apiModeAutoRoute],
   ['chat 模式解析三种图像响应', chatApiParsesImages, {
     mock: buildMock({ handlers: { httpRequest: `(function(){
       window.__n = (window.__n || 0) + 1;
