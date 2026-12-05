@@ -819,6 +819,10 @@ function suggestedApiMode(id) {
   const eps = ((meta.supported_endpoint_types || []).join('|')).toLowerCase();
   const tags = String(meta.tags || '').toLowerCase();
   const hay = (String(id || '') + '|' + eps + '|' + tags).toLowerCase();
+  // 视频模型根本不读 apiMode(走 submitVideoTask), 先排除 —— 否则中转给 veo/sora/kling
+  // 标了 openai-response/gemini 端点时, 会把该配置的 apiMode 改成 responses 并落盘,
+  // 污染之后所有图像任务, 还会弹一条"已自动切换"的误导提示。
+  if (/video|i2v|t2v|seedance|veo|sora|kling|wan|vidu|hailuo|pixverse|muse-video/i.test(hay)) return null;
   if (/image-generation/.test(eps)) return 'images';
   if (/openai-response/.test(eps)) return 'responses';
   if (/^imagen/i.test(id)) return 'images';
@@ -1659,6 +1663,8 @@ function loadPersistedSettings() {
   state.activeWorkspaceId = localStorage.getItem('gpt_activeWorkspace') || 'w0';
   if (!state.workspaces.some(function(w) { return w.id === state.activeWorkspaceId; })) {
     state.activeWorkspaceId = state.workspaces.length ? state.workspaces[0].id : (state.workspaces.push({id:'w0',name:'默认'}), 'w0');
+    // 回落结果要写回: 否则每次启动都重复走一遍失败匹配, 且用户永远不知道自己的工作区被换掉了
+    try { localStorage.setItem('gpt_activeWorkspace', state.activeWorkspaceId); } catch (e) {}
   }
 
   // 历史瘦身(一次性): 旧记录可能把整张图的 b64 存在 localStorage 里, 已落盘的直接删 b64,
@@ -4018,24 +4024,33 @@ async function generateImageViaImagesAPI(prompt, onImage) {
   }
   applyAdvancedParams(body);
 
-  // 多数中转不理会 images.generations 的 n, 只返回 1 张; 补偿: 不满 n 张再补发单张直到凑齐
+  // 多数中转不理会 images.generations 的 n, 只返回 1 张; 补偿: 不满 n 张再补发单张。
+  // 关键: 若上游"尊重 n 但只给了 1 张"(被安全过滤/部分失败/限流), 它已经按 n 计费,
+  // 再补发 need 次等于让用户多付一倍的钱 —— 所以只在"明显不理会 n"时才补发。
   const resp = await apiRequest(url, 'POST', apiJsonHeaders(), body);
   let images = parseImagesResponseRaw(resp, prompt);
   images.forEach(im => onImage && onImage(im));
   const want = Math.max(1, parseInt(state.n) || 1);
-  if (images.length < want) {
-    // 并发补发而不是串行: 串行时 n=4 要等 4 次完整生成(可能数分钟)
+  const upstreamHonorsN = images.length > 0 && images.length >= want;
+  if (!upstreamHonorsN && images.length < want) {
+    // 只补发一张先探一下: 若第一次补发仍只回 1 张(说明上游就是单张模型),
+    // 继续补；若上游其实按 n 计费却不返回, 这里最多多花 1 张而不是 need 张。
     const need = want - images.length;
     const jobs = [];
     for (let i = 0; i < need; i++) jobs.push(apiRequest(url, 'POST', apiJsonHeaders(), { ...body, n: 1 }));
     const rs = await Promise.all(jobs.map(p => p.catch(() => null)));  // 单张失败不影响其它
+    let failed = 0;
     rs.forEach(function (r2) {
-      if (!r2 || r2.status >= 400) return;
+      if (!r2 || r2.status >= 400) { failed++; return; }
       let more = [];
-      try { more = parseImagesResponseRaw(r2, prompt); } catch (e) { return; }
+      try { more = parseImagesResponseRaw(r2, prompt); } catch (e) { failed++; return; }
       more.forEach(im => onImage && onImage(im));
       images = images.concat(more);
     });
+    // 补发失败不能静默: 用户按 n 张付费却只拿到更少, 必须知道
+    if (failed > 0 && images.length < want) {
+      showToast('部分图片未能生成（成功 ' + images.length + '/' + want + ' 张）', 'warn');
+    }
   }
   if (images.length === 0) throw new Error('未获取到生成的图片');
   if (!onImage) await saveImagesHistory(images, prompt, false);
@@ -4180,13 +4195,18 @@ async function generateEditViaImagesAPI(prompt, onImage) {
       jobs.push(apiRequestMultipart(url, 'POST', headers, { ...fields, n: '1' }, files).catch(() => null));
     }
     const rs = await Promise.all(jobs);
+    let failed = 0;
     rs.forEach(function (r2) {
-      if (!r2 || r2.status >= 400) return;
+      if (!r2 || r2.status >= 400) { failed++; return; }
       let more = [];
-      try { more = parseImagesResponseRaw(r2, prompt); } catch (e) { return; }
+      try { more = parseImagesResponseRaw(r2, prompt); } catch (e) { failed++; return; }
       more.forEach(im => onImage && onImage(im));
       images = images.concat(more);
     });
+    // 与 generations 分支一致: 补发失败要让用户知道, 不能"付了 n 张只拿 1 张"还显示完成
+    if (failed > 0 && images.length < want) {
+      showToast('部分图片未能生成（成功 ' + images.length + '/' + want + ' 张）', 'warn');
+    }
   }
   if (images.length === 0) throw new Error('未获取到生成的图片');
   if (!onImage) await saveImagesHistory(images, prompt, true);
@@ -4560,10 +4580,19 @@ function cancelGeneration() {
 
 // ===== 自动落盘(应用私有目录, 免权限; 生成即存) — 异步桥, 避免大 base64 同步解码阻塞 JS 主线程 =====
 function autoSaveImage(img) {
-  if (!img || !img.b64) return Promise.resolve();
-  if (!hasNativeBridge() || !NativeBridge.saveToPrivateDirAsync) return Promise.resolve();
+  if (!img) return Promise.resolve();
+  if (!hasNativeBridge()) return Promise.resolve();
   const ext = curExt();
   const name = 'GPTImage_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' + ext;
+  // 只拿到 url 的响应(中转忽略了 response_format: b64_json, 直接给外链)也要落盘,
+  // 否则"生成即自动保存"静默失效, 历史里只剩一条可能过期的外链。
+  if (!img.b64) {
+    if (!img.url || !NativeBridge.saveImageFromUrlAsync) return Promise.resolve();
+    return bridgeInvoke('saveImageFromUrlAsync', img.url, name).then(path => {
+      if (path) img.savedPath = path;
+    }).catch(() => {});
+  }
+  if (!NativeBridge.saveToPrivateDirAsync) return Promise.resolve();
   return bridgeInvoke('saveToPrivateDirAsync', img.b64, name).then(path => {
     if (path) img.savedPath = path;
   }).catch(() => {});
@@ -5747,7 +5776,15 @@ function deleteHistoryByTs(key) {
 }
 
 /** 推迟删文件并给一次撤销机会; 期间再删别的 → 上一笔立即提交, 不累积待删项 */
+const _revokedPaths = new Set();   // 已通过撤销救回的文件路径(本会话内不再删)
+
 function scheduleFileDelete(item, ts) {
+  // 撤销过的记录: 文件已经从待删队列里救回来了, 6s 内再删同一条不能真的把文件删掉,
+  // 否则用户"删除→撤销→再删除→撤销"会拿到一条 savedPath 已失效的记录(显示"图已丢失")。
+  if (item && item.savedPath && _revokedPaths.has(item.savedPath)) {
+    // 只跑 UI 删除(记录已 splice), 不再安排文件删除
+    return;
+  }
   if (_pendingDelete) {
     clearTimeout(_pendingDelete.timer);
     commitFileDelete(_pendingDelete.item);
@@ -5765,6 +5802,7 @@ function undoLastHistoryDelete() {
   if (!_pendingDelete) return;
   clearTimeout(_pendingDelete.timer);
   const item = _pendingDelete.item;
+  if (item && item.savedPath) _revokedPaths.add(item.savedPath);   // 这条文件不能真的删
   const ts = _pendingDelete.ts;
   _pendingDelete = null;
   const history = getHistory();
@@ -5790,8 +5828,8 @@ function undoLastHistoryDelete() {
 function animateRemoveHistory(ts) {
   const grid = document.getElementById('historyGrid');
   if (!grid) return;
-  let el = grid.querySelector('.history-item[data-id="' + ts + '"]');
-  if (!el) el = grid.querySelector('.history-item[data-ts="' + ts + '"]');
+  let el = grid.querySelector('.history-item[data-id="' + cssEsc(ts) + '"]');
+  if (!el) el = grid.querySelector('.history-item[data-ts="' + cssEsc(ts) + '"]');
   if (!el) return;
   // FLIP: 记录其它项当前位置
   const others = Array.prototype.slice.call(grid.querySelectorAll('.history-item')).filter(function(x) { return x !== el; });
@@ -5970,8 +6008,8 @@ async function openHistoryCompare(item, src) {
     state.historyCompareA = { item, src };
     // 高亮已选的 A 卡片, 让用户知道"已选了一张, 等第二张"
     document.querySelectorAll('.history-item.compare-a').forEach(function (el) { el.classList.remove('compare-a'); });
-    let el = item.id ? document.querySelector('.history-item[data-id="' + item.id + '"]') : null;
-    if (!el) el = document.querySelector('.history-item[data-ts="' + item.timestamp + '"]');
+    let el = item.id ? document.querySelector('.history-item[data-id="' + cssEsc(item.id) + '"]') : null;
+    if (!el) el = document.querySelector('.history-item[data-ts="' + cssEsc(item.timestamp) + '"]');
     if (el) el.classList.add('compare-a');
     showToast('已选 A，再长按另一张图进行对比');
     return;
@@ -6360,6 +6398,12 @@ function vibrate(ms = 50) {
 
 // 纯字符串替换, 不创建 DOM 节点(焚决/历史渲染每页调用上千次, createElement 会明显拖慢主线程)
 const _HTML_ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+/** CSS 属性选择器里的值必须转义: id 来自导入的历史文件, 含 \" 时
+ *  `querySelector('[data-id="a\"b"]')` 会直接抛 SyntaxError, 删除动画/A-B 高亮全部失效。 */
+function cssEsc(v) {
+  return String(v == null ? '' : v).replace(/[\\"']/g, function (c) { return '\\' + c; });
+}
+
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
   return String(str).replace(/[&<>"']/g, function(c) { return _HTML_ESC[c]; });
@@ -6730,6 +6774,7 @@ function setPromptCat(key) {
 }
 
 // 渲染焚决列表 (预设库 / 我的库)
+let _promptRenderGen = 0;
 function renderPrompts() {
   loadPresetPrompts();   // 懒加载: 首次进焚决页才读 150KB 预设
   renderCategories();
@@ -6754,6 +6799,9 @@ function renderPrompts() {
   list.innerHTML = '';
   // 分批渲染: 焚决库上限 800 条, 每个条目约 10 个节点 → 一次性 8000 节点会明显卡顿。
   // 先渲染首屏 120 条, 滚动到底再追加下一批(不改变任何条目内容与交互)。
+  // 代际标记: 每次重渲染(切分类/搜索/收藏)都会新建 observer, 旧哨兵若在重渲染后才交叉,
+  // 会把上一批的过期条目 append 进新列表 —— 表现为条目重复、切分类后混入别的分类。
+  const gen = ++_promptRenderGen;
   const PAGE = 120;
   let rendered = 0;
   const renderSlice = function () {
@@ -6769,11 +6817,11 @@ function renderPrompts() {
       more.textContent = '向下滚动加载更多（' + rendered + '/' + filtered.length + '）';
       list.appendChild(more);
       const io = new IntersectionObserver(function (entries) {
-        if (entries.some(function (e) { return e.isIntersecting; })) {
-          io.disconnect();
-          more.remove();
-          renderSlice();
-        }
+        if (!entries.some(function (e) { return e.isIntersecting; })) return;
+        io.disconnect();
+        more.remove();
+        if (gen !== _promptRenderGen || !list.isConnected) return;   // 已重渲染: 这批数据过期
+        renderSlice();
       });
       io.observe(more);
     }

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.res.Configuration
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -48,12 +49,17 @@ class ImageBridge(
     // WebView 销毁后不能再 evaluateJavascript; 后台任务(可能正在写盘, 不可中断)完成时会走到 postResult
     @Volatile private var released = false
 
-    private val fileIo = (Executors.newFixedThreadPool(3) as ThreadPoolExecutor).apply {
-        setKeepAliveTime(15, TimeUnit.SECONDS)
+    // 拒绝策略必须是「抛异常」而不是 CallerRuns:
+    // CallerRuns 会把任务丢回调用者线程, 而调用者正是 WebView 的 JS 桥线程 —— 队列满时
+    // Base64.decode + FileOutputStream 直接在 JS 线程同步跑(ANR), 且让 submitIo 的
+    // RejectedExecutionException 兜底永远不触发。用有界队列 + AbortPolicy 让 submitIo 能兜。
+    private val fileIo = ThreadPoolExecutor(
+        3, 3, 15, TimeUnit.SECONDS,
+        java.util.concurrent.LinkedBlockingQueue<Runnable>(64),
+        { r -> Thread(r, "gpt-file-io").apply { isDaemon = true } },
+        java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
+    ).apply {
         allowCoreThreadTimeOut(true)
-        setRejectedExecutionHandler { r, _ -> // 队列满时在调用线程执行, 不丢任务
-            r.run()
-        }
     }
 
     // HTTP 请求发起用的线程池: 原来每次 httpRequest 都 thread{} 新建 OS 线程(无上限、无复用)。
@@ -280,6 +286,100 @@ class ImageBridge(
         } catch (e: Exception) {
             Log.e(TAG, "MediaStore bytes save failed", e)
             false
+        }
+    }
+
+    // ===== 目录选图: 系统相册几千张图里找一张要复用的太难, 按目录浏览 =====
+
+    /** 弹系统目录选择器, 选中后回调 JS(传 null 表示取消)。 */
+    @JavascriptInterface
+    fun pickImageDirectory(requestId: String) {
+        (activity as? MainActivity)?.pickDirectory { uri ->
+            if (uri == null) { postResult(requestId, "null"); return@pickDirectory }
+            // 持久化读权限: 否则下次启动 manifest 里的权限失效, 目录里的图读不到
+            runCatching {
+                activity.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            postResult(requestId, JSONObject.quote(uri.toString()))
+        }
+    }
+
+    /**
+     * 列出目录下的图片(含一层子目录), 返回 [{uri, name, size, mtime}]。
+     * 只返回元数据, 不带图片字节 —— 缩略图由 JS 侧按需逐张读取, 避免一次性读几百 MB。
+     */
+    @JavascriptInterface
+    fun listImagesInDirectory(requestId: String, treeUriStr: String) {
+        submitIo(requestId) {
+            val out = JSONArray()
+            try {
+                val tree = Uri.parse(treeUriStr)
+                val docId = androidx.documentfile.provider.DocumentFile.getTreeDocumentId(tree)
+                val children = Uri.parse(treeUriStr).buildUpon()
+                    .appendPath("document")
+                    .appendPath(androidx.documentfile.provider.DocumentFile.getTreeDocumentId(tree).toString())
+                // 用 DocumentsContract 遍历: 比 DocumentFile 快且能拿到 size/mtime
+                val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+                    tree, docId
+                )
+                val resolver = activity.contentResolver
+                val pageSizeHint = 200
+                resolver.query(
+                    childrenUri,
+                    arrayOf(
+                        android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        android.provider.DocumentsContract.Document.COLUMN_SIZE,
+                        android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                    ),
+                    null, null, null
+                )?.use { c ->
+                    while (c.moveToNext() && out.length() < pageSizeHint) {
+                        val mime = c.getString(2) ?: ""
+                        if (!mime.startsWith("image/")) continue
+                        val docIdChild = c.getString(0)
+                        out.put(JSONObject().apply {
+                            put("uri", android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, docIdChild).toString())
+                            put("name", c.getString(1) ?: "")
+                            put("mime", mime)
+                            put("size", if (c.isNull(3)) 0L else c.getLong(3))
+                            put("mtime", if (c.isNull(4)) 0L else c.getLong(4))
+                        })
+                    }
+                }
+                postResult(requestId, out.toString())
+            } catch (e: Exception) {
+                Logger.w(TAG, "listImagesInDirectory failed: ${e.message}")
+                postResult(requestId, "[]")
+            }
+        }
+    }
+
+    /** 按 uri 读一张图, 返回 dataURL(供 JS 侧缩略图/参考图使用)。 */
+    @JavascriptInterface
+    fun readImageUriAsync(requestId: String, uriStr: String) {
+        submitIo(requestId) {
+            val url = try {
+                val uri = Uri.parse(uriStr)
+                val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes == null || bytes.isEmpty()) {
+                    ""
+                } else {
+                    // 超过 10MB 直接拒绝: 参考图上限就是这个量级, 读进来也没用
+                    if (bytes.size > 10 * 1024 * 1024) { "" }
+                    else {
+                        val mime = activity.contentResolver.getType(uri) ?: "image/png"
+                        "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    }
+                }
+            } catch (e: Exception) {
+                Logger.w(TAG, "readImageUriAsync failed: ${e.message}")
+                ""
+            }
+            postResult(requestId, JSONObject.quote(url))
         }
     }
 

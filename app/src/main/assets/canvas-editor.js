@@ -505,6 +505,7 @@
   }
 
   function onDown(e) {
+    if (!S) return;
     if (S.textDialogOpen) return;
     if (!S.image) return;
     e.preventDefault();
@@ -525,6 +526,7 @@
   }
 
   function onMove(e) {
+    if (!S) return;
     if (!S.pointers.has(e.pointerId)) return;
     e.preventDefault();
     S.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -550,6 +552,7 @@
   }
 
   function onUp(e) {
+    if (!S) return;
     if (!S.pointers.has(e.pointerId)) return;
     S.pointers.delete(e.pointerId);
     if (S.pinch && S.pointers.size < 2) S.pinch = null;
@@ -657,7 +660,7 @@
     S.freePts = null;
     if (pts && pts.length > 1) {
       if (S.tool === 'free') {
-        S.annotations.push({ type: 'free', points: pts, color: S.annotColor });
+        S.annotations.push({ type: 'free', points: pts, color: S.annotColor, w: Math.max(3, S.brushSize * 0.5) });
       }
       render();
       return;
@@ -667,7 +670,7 @@
       S.drawing = null;
       const dx = Math.abs(d.x1 - d.x0), dy = Math.abs(d.y1 - d.y0);
       if (dx > 2 || dy > 2) {
-        S.annotations.push({ type: d.type, x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1, color: S.annotColor });
+        S.annotations.push({ type: d.type, x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1, color: S.annotColor, w: Math.max(3, S.brushSize * 0.5) });
       }
       render();
     }
@@ -825,7 +828,7 @@
     closeTextDialog();
     if (text && S.textAnchor) {
       snapshot();
-      S.annotations.push({ type: 'text', x: S.textAnchor.x, y: S.textAnchor.y, text: text, color: S.annotColor });
+      S.annotations.push({ type: 'text', x: S.textAnchor.x, y: S.textAnchor.y, text: text, color: S.annotColor, fs: Math.max(16, S.brushSize) });
       render();
     }
     S.textAnchor = null;
@@ -929,18 +932,23 @@
       const col = a.color || S.annotColor || RED;
       ctx.strokeStyle = col;
       ctx.fillStyle = col;
+      // 线宽/字号必须用"创建时"的值: 原来读实时 S.brushSize, 用户拖一下笔刷滑块,
+      // 已经画好的所有矩形/箭头/文字会一起变粗变大, 导出结果也和所见不一致。
       if (a.type === 'rect') {
-        ctx.lineWidth = Math.max(3, S.brushSize * 0.5);
+        ctx.lineWidth = a.w || Math.max(3, S.brushSize * 0.5);
         ctx.strokeRect(Math.min(a.x0, a.x1), Math.min(a.y0, a.y1), Math.abs(a.x1 - a.x0), Math.abs(a.y1 - a.y0));
       } else if (a.type === 'arrow') {
-        ctx.lineWidth = Math.max(3, S.brushSize * 0.5);
+        ctx.lineWidth = a.w || Math.max(3, S.brushSize * 0.5);
         drawArrow(ctx, a.x0, a.y0, a.x1, a.y1);
       } else if (a.type === 'free') {
-        ctx.lineWidth = Math.max(3, S.brushSize * 0.5);
+        ctx.lineWidth = a.w || Math.max(3, S.brushSize * 0.5);
         drawPoly(ctx, a.points);
       } else if (a.type === 'text') {
-        ctx.font = '600 ' + Math.max(16, S.brushSize) + 'px sans-serif';
-        ctx.fillText(a.text, a.x, a.y);
+        ctx.font = '600 ' + (a.fs || Math.max(16, S.brushSize)) + 'px sans-serif';
+        // textarea 允许多行, fillText 遇 \n 会画成方块 —— 按行拆开逐行绘制
+        String(a.text || '').split('\n').forEach(function (line, idx) {
+          ctx.fillText(line, a.x, a.y + idx * (a.fs || Math.max(16, S.brushSize)) * 1.25);
+        });
       }
     }
   }

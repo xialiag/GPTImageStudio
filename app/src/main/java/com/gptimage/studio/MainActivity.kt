@@ -51,6 +51,31 @@ class MainActivity : AppCompatActivity() {
         if (granted) openImagePicker()
     }
 
+    // 目录选择: SAF 的 OPEN_DOCUMENT_TREE, 拿到 Uri 后交给 ImageBridge 列目录内图片。
+    // 系统相册里几千张图根本找不到要复用的那张, 按目录浏览才是可用的组织方式。
+    private var dirPickerCallback: ((android.net.Uri?) -> Unit)? = null
+    private val dirPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val tree = result.data?.data
+        val cb = dirPickerCallback
+        dirPickerCallback = null
+        cb?.invoke(if (result.resultCode == android.app.Activity.RESULT_OK) tree else null)
+    }
+
+    fun pickDirectory(cb: (android.net.Uri?) -> Unit) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        dirPickerCallback = cb
+        try {
+            dirPickerLauncher.launch(intent)
+        } catch (e: Exception) {
+            dirPickerCallback = null
+            cb(null)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Manual edge-to-edge (replaces enableEdgeToEdge from activity-ktx 1.8+)
         WindowCompat.setDecorFitsSystemWindows(window, false)

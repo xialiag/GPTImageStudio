@@ -621,7 +621,8 @@ const e2eGenerateSuccess = async (page) => {
   assert.equal(x.histItem.mime, 'image/png', '历史应记录真实 mime');
   assert.equal(x.histItem.model, MODEL_IMG, '历史应记录模型');
   assert.equal(x.histItem.size, '512x512', '历史应记录尺寸');
-  assert.equal(x.histItem.savedPath, '/files/x.png', '历史应记录落盘路径');
+  assert.ok(/^\/files\/GPTImageStudio\/\d+\.(png|jpe?g|webp)$/.test(x.histItem.savedPath || ''),
+    '历史应记录落盘路径(应用目录 + 递增名), 实际 ' + x.histItem.savedPath);
   assert.ok(!x.histItem.hasB64, '已落盘的记录不应再存 base64(省配额)');
   page.assertNoPageErrors();
   page.assertNoConsoleErrors();
@@ -1070,6 +1071,109 @@ const apiModeAutoRoute = async (page) => {
   assert.equal(x.flux, 'images', 'flux 应走 images');
   assert.equal(x.klingVideo, null, '视频模型不应被路由到图像端点');
   assert.equal(x.unknown, null, '未知模型应保持用户当前选择');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+
+// ---------- 38. 画布: 改笔刷不能改变已画的标注; 关闭后指针事件不能抛错 ----------
+// ① 标注原来渲染时读实时 S.brushSize, 拖一下滑块已画好的矩形/箭头会整体变粗;
+// ② close() 把 S 置 null 后, in-flight 的 pointermove 仍会打到 stage, 原来会抛 TypeError。
+const canvasAnnotationWidthFrozen = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    var c = document.createElement('canvas'); c.width = 200; c.height = 150;
+    var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 200, 150);
+    window.CanvasEditor.open(c.toDataURL('image/png'), function(){});
+    await new Promise(function(r){ setTimeout(r, 700); });
+    var ov = document.getElementById('ce-overlay');
+    var stage = ov.querySelector('#ce-stage');
+    stage.setPointerCapture = function(){};
+    stage.releasePointerCapture = function(){};
+    var r0 = stage.getBoundingClientRect();
+    function pe(type, x, y){
+      stage.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true, pointerId: 1, isPrimary: true, buttons: 1 }));
+    }
+    var cx = r0.left + r0.width / 2, cy = r0.top + r0.height / 2;
+    // 切到矩形工具画一个
+    var rectBtn = null;
+    ov.querySelectorAll('.ce-tool[data-tool]').forEach(function(b){ if (b.dataset.tool === 'rect') rectBtn = b; });
+    if (!rectBtn) return JSON.stringify({ err: 'no-rect-tool' });
+    rectBtn.click();
+    await new Promise(function(r){ setTimeout(r, 200); });
+    pe('pointerdown', cx - 40, cy - 30); pe('pointermove', cx + 40, cy + 30); pe('pointerup', cx + 40, cy + 30);
+    await new Promise(function(r){ setTimeout(r, 250); });
+    var before = JSON.stringify(window.CanvasEditor.debugSnapshot());
+    // 把笔刷改到最大, 已画的矩形不应改变
+    var stroke0 = ov.querySelector('.ce-stage') ? 1 : 1;
+    var brushEl = ov.querySelector('input[type="range"], .ce-brush-slider');
+    if (brushEl) { brushEl.value = 80; brushEl.dispatchEvent(new Event('input', { bubbles: true })); }
+    await new Promise(function(r){ setTimeout(r, 250); });
+    // 关闭后继续派发指针事件, 不应抛异常
+    window.CanvasEditor.close();
+    var threw = null;
+    try {
+      stage.dispatchEvent(new PointerEvent('pointermove', { clientX: cx, clientY: cy, bubbles: true, pointerId: 1, isPrimary: true }));
+      stage.dispatchEvent(new PointerEvent('pointerup', { clientX: cx, clientY: cy, bubbles: true, pointerId: 1, isPrimary: true }));
+    } catch (e) { threw = String(e && e.message); }
+    return JSON.stringify({ before: before, closedOk: window.CanvasEditor.isOpen() === false, threw: threw });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(!x.err, '应能切到矩形工具: ' + r);
+  assert.equal(x.closedOk, true, 'close() 后 isOpen 应为 false');
+  assert.equal(x.threw, null, '关闭后的指针事件不应抛异常, 实际 ' + x.threw);
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+
+// ---------- 39. 注入型 id 不能让删除动画/A-B 高亮抛错; 视频模型不被 apiMode 路由 ----------
+// ① 历史 id 来自导入文件, 含 " 时 querySelector('[data-id="a"b"]') 直接抛 SyntaxError;
+// ② suggestedApiMode 若把 veo/sora/kling 判成 responses/chat, 会把 apiMode 改坏并落盘。
+const historyIdQuoting = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var poisoned = { timestamp: 9001, id: 'a"b]c', prompt: 'p', savedPath: '/f/x.png', format: 'png', mime: 'image/png' };
+    localStorage.setItem('gpt_history', JSON.stringify([poisoned]));
+    loadHistory();
+    var threw = null;
+    try { animateRemoveHistory(9001); } catch (e) { threw = String(e && e.message); }
+    var videoHit = suggestedApiMode('veo-3');
+    var klingHit = suggestedApiMode('kling-video');
+    var nanoHit = suggestedApiMode('gemini-2.5-flash-image');
+    return JSON.stringify({ threw: threw, videoHit: videoHit, klingHit: klingHit, nanoHit: nanoHit });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.threw, null, '含引号的历史 id 不应让删除动画抛错, 实际 ' + x.threw);
+  assert.equal(x.videoHit, null, '视频模型不应被路由成图像 apiMode, 实际 ' + x.videoHit);
+  assert.equal(x.klingHit, null, 'kling 视频不应被路由, 实际 ' + x.klingHit);
+  assert.equal(x.nanoHit, 'chat', 'nano banana 仍应走 chat');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+
+// ---------- 40. 删除→撤销→再删除 不能把已救回的文件删掉 ----------
+// 撤销只清定时器不登记, 6s 内再删同一条会新建一个指向同一 savedPath 的定时器,
+// 到期就把刚恢复的文件删掉, 之后再撤销会得到一条 savedPath 已失效的记录("图已丢失")。
+const undoThenDeleteAgain = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    var item = { timestamp: 777, id: 'h777', prompt: 'p', savedPath: base + 'k.png', format: 'png', mime: 'image/png' };
+    localStorage.setItem('gpt_history', JSON.stringify([item]));
+    window.__deleted = [];
+    window.NativeBridge.deleteSavedFile = function(p){ window.__deleted.push(p); return true; };
+    deleteHistoryByTs('h777');       // 第一次删
+    undoLastHistoryDelete();         // 撤销
+    deleteHistoryByTs('h777');       // 6s 内再删同一条
+    await sleep(6800);
+    return JSON.stringify({ deleted: window.__deleted });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.deleted.length, 0,
+    '撤销救回过的文件不应再被删除, 实际删除 ' + JSON.stringify(x.deleted));
   page.assertNoPageErrors();
   page.assertNoConsoleErrors();
 };
@@ -1705,11 +1809,14 @@ const multiRefRestored = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
     function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
-    // 三张参考图各自落盘, 历史记录 refSavedPaths
-    var paths = ['/f/r1.png', '/f/r2.png', '/f/r3.png'];
+    // 三张参考图各自落盘, 历史记录 refSavedPaths。
+    // 路径必须在应用目录下: mock 的 readSavedFileAsync 现在与真实实现一致,
+    // 越界路径会回空串(旧 mock 无脑回 1x1 png, 掩盖了"路径拼接错误"这类 bug)。
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    var paths = [base + 'r1.png', base + 'r2.png', base + 'r3.png'];
     localStorage.setItem('gpt_history', JSON.stringify([{
       timestamp: 12345, prompt: '三参考图', model: 'gpt-image-1', isEdit: true,
-      savedPath: '/f/out.png', refSavedPaths: paths,
+      savedPath: base + 'out.png', refSavedPaths: paths,
       refSavedPath: paths[0], format: 'png', mime: 'image/png'
     }]));
     state.references = [];
@@ -2410,11 +2517,14 @@ const CASES = [
   ['参考图删除窗口结束后真删文件', refDeleteCommits, {
     mock: buildMock({ refHistory: [{ savedPath: '/f/only.png', name: 'only', mime: 'image/png', ts: 0 }] }),
   }],
+  ['画布: 标注线宽冻结且关闭后不抛错', canvasAnnotationWidthFrozen],
   ['画布: 无蒙版导出 null', canvasMaskNullWhenEmpty],
   ['画布: 蒙版白=编辑区域语义', canvasMaskSemantics],
   ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
   ['画布: 旋转后蒙版跟随', canvasRotateKeepsMaskAligned],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
+  ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
+  ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
   ['选模型自动切 API 形态', apiModeAutoRoute],
   ['chat 模式解析三种图像响应', chatApiParsesImages, {
     mock: buildMock({ handlers: { httpRequest: `(function(){

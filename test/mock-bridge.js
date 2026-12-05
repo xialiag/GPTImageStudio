@@ -56,10 +56,12 @@ function buildMock(o = {}) {
     .join('\n');
 
   const defaults = {
-    // 读图: 默认返回 1x1 png
-    readSavedFileAsync: `reply(id, { result: ${JSON.stringify(TINY_PNG_DATA_URL)} });`,
-    // 落盘: 返回一个虚构路径
-    saveToPrivateDirAsync: `reply(id, { result: '/files/' + (arguments.length > 2 ? 'x.png' : 'x.png') });`,
+    // 读图: 与 ImageBridge.readSavedFileAsync 对齐 —— 只认应用自己的三个根目录,
+    // 越界/不存在一律回空串。原来无脑回 1x1 png, 让"路径拼错/穿越/文件被清理"
+    // 这类 bug 在测试里永远是绿的。
+    readSavedFileAsync: `{ var p = arguments[1] || ''; var okp = /GPTImageStudio\\//.test(p) || /\\/cache\\//.test(p); if (p.indexOf('..') >= 0) okp = false; reply(id, { result: okp ? ${JSON.stringify(TINY_PNG_DATA_URL)} : '' }); }`,
+    // 落盘: 路径唯一(真实实现按时间戳+随机后缀命名), 扩展名跟随传入文件名
+    saveToPrivateDirAsync: `{ var nm = arguments[2] || 'x.png'; var m = String(nm).match(/\\.[a-z0-9]+$/i); var ext = m ? m[0] : '.png'; reply(id, { result: '/files/GPTImageStudio/' + (window.__saveSeq = (window.__saveSeq || 0) + 1) + ext }); }`,
     saveImageAsync: `reply(id, { result: true });`,
     saveImageFromUrlAsync: `reply(id, { result: true });`,
     saveVideoFromUrlAsync: `reply(id, { result: true });`,
