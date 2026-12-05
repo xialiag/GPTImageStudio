@@ -1008,6 +1008,43 @@ const historyNoReread = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 36. chat 模式: 三种图像响应形状都要能解析 ----------
+// nano banana 这类 Gemini 模型只能走 /v1/chat/completions(new-api 只给 imagen* 放行
+// /v1/images/generations)。各家中转返回图片的位置五花八门, 逐一兜底:
+//   1. OpenAI 风格 choices[0].message.images[].image_url.url
+//   2. 塞在 content 的 markdown 里 ![](data:image/png;base64,...)
+//   3. Gemini 原生 candidates[].content.parts[].inlineData
+const chatApiParsesImages = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    window.__n = 0;
+    state.apiMode = 'chat';
+    state.model = 'gemini-2.5-flash-image';
+    state.baseUrl = 'https://relay.test';
+    state.apiKey = 'k';
+    state.n = 1;
+    var out = [];
+    for (var i = 0; i < 3; i++) {
+      try {
+        var imgs = await generateImage('p');
+        out.push({ i: i, n: imgs.length, b64: (imgs[0] && imgs[0].b64) || '', mime: imgs[0] && imgs[0].mime });
+      } catch (e) { out.push({ i: i, err: String(e.message).slice(0, 100) }); }
+    }
+    return JSON.stringify(out);
+  })()`);
+  const list = JSON.parse(r);
+  assert.equal(list.length, 3, '应发起三次生成');
+  assert.equal(list[0].n, 1, 'OpenAI images[] 形状应解析出 1 张: ' + JSON.stringify(list[0]));
+  assert.equal(list[0].b64, 'QUJD', '应取到 images[].image_url 里的 base64');
+  assert.equal(list[1].n, 1, 'markdown 形状应解析出 1 张: ' + JSON.stringify(list[1]));
+  assert.equal(list[1].b64, 'REVG', '应从 content 的 markdown data URL 里取到 base64');
+  assert.equal(list[2].n, 1, 'Gemini inlineData 形状应解析出 1 张: ' + JSON.stringify(list[2]));
+  assert.equal(list[2].b64, 'R0hJ', '应取到 inlineData.data');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2349,6 +2386,17 @@ const CASES = [
   ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
   ['画布: 旋转后蒙版跟随', canvasRotateKeepsMaskAligned],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
+  ['chat 模式解析三种图像响应', chatApiParsesImages, {
+    mock: buildMock({ handlers: { httpRequest: `(function(){
+      window.__n = (window.__n || 0) + 1;
+      var n = window.__n;
+      var body;
+      if (n === 1) body = JSON.stringify({ choices: [{ message: { images: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } }] } }] });
+      else if (n === 2) body = JSON.stringify({ choices: [{ message: { content: 'ok ![img](data:image/png;base64,REVG)' } }] });
+      else body = JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'R0hJ' } }] } }] });
+      reply(id, { status: 200, headers: {}, body: body });
+    })()` } }),
+  }],
   ['再次切回历史页不重读', historyNoReread, {
     mock: buildMock({
       history: Array.from({ length: 8 }, function (_, i) {

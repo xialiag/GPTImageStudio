@@ -658,7 +658,7 @@ function loadProfiles() {
         baseUrl: typeof p.baseUrl === 'string' ? p.baseUrl : '',
         apiKey: typeof p.apiKey === 'string' ? p.apiKey : '',
         model: typeof p.model === 'string' && p.model ? p.model : 'gpt-image-1',
-        apiMode: (p.apiMode === 'responses' || p.apiMode === 'images') ? p.apiMode : 'responses',
+        apiMode: (p.apiMode === 'responses' || p.apiMode === 'images' || p.apiMode === 'chat') ? p.apiMode : 'responses',
         llmBaseUrl: typeof p.llmBaseUrl === 'string' ? p.llmBaseUrl : undefined,
         llmApiKey: typeof p.llmApiKey === 'string' ? p.llmApiKey : undefined,
         llmModel: typeof p.llmModel === 'string' ? p.llmModel : undefined,
@@ -696,7 +696,8 @@ function setApiMode(mode) {
   saveProfiles();
   syncCustomSelect('csApiMode', 'apiMode', mode);   // 同步下拉 label(否则一直显示旧模式)
   updateUrlPreview();
-  showToast(mode === 'responses' ? '已切换为 Responses API' : '已切换为 Images API');
+  showToast(mode === 'responses' ? '已切换为 Responses API'
+    : (mode === 'chat' ? '已切换为 Chat Completions API' : '已切换为 Images API'));
 }
 
 // ===== 自定义下拉 =====
@@ -3887,6 +3888,12 @@ async function generateImage(prompt, onImage) {
   if (drv === 'mj_async') {
     throw new Error('当前模型是 Midjourney 异步任务(‘' + state.model + '’), 本项目只支持同步出图的模型。请在模型列表选择 gpt-image / seedream / qwen-image 等同步模型');
   }
+  // Gemini 系(nano banana)只走 chat/completions: new-api 的 ConvertImageRequest 明确
+  // 只给 imagen* 模型放行 /v1/images/generations, 而 /v1/responses 只有 OpenAI 自己支持,
+  // 所以这类模型在另两种模式下必然失败。
+  if (state.apiMode === 'chat') {
+    return generateImageViaChatAPI(prompt, onImage);
+  }
   // gemini 兼容端点通常同时接受 openai 风格, 按 apiMode 走即可
   if (state.apiMode === 'images') {
     return generateImageViaImagesAPI(prompt, onImage);
@@ -4298,6 +4305,83 @@ function parseImagesResponseRaw(resp, prompt) {
     });
   }
   if (images.length === 0) throw new Error('未获取到生成的图片');
+  return images;
+}
+
+// ===== Chat Completions 出图 (Gemini / nano banana / 部分中转的 gpt-image) =====
+async function generateImageViaChatAPI(prompt, onImage) {
+  const url = apiUrl(state.baseUrl, '/chat/completions');
+  const body = {
+    model: state.model,
+    messages: [{ role: 'user', content: prompt }],
+    // OpenAI gpt-image-1 走 chat 时必须声明 modalities, 否则不返图;
+    // Gemini 系会忽略这个字段, 留着不影响
+    modalities: ['image', 'text'],
+  };
+  const want = Math.max(1, parseInt(state.n) || 1);
+  if (want > 1) body.n = want;
+  const resp = await apiRequest(url, 'POST', apiJsonHeaders(), body);
+  const images = parseChatImageResponse(resp, prompt);
+  images.forEach(im => { if (onImage) onImage(im); });
+  return images;
+}
+
+/** 解析 Chat Completions 响应里的图片。各家格式差异很大, 全部兜底:
+ *  · OpenAI: choices[0].message.images[{image_url:{url}}]
+ *  · Gemini 原生: parts[].inlineData{mimeType,data}
+ *  · 多数中转把图塞进 content 的 markdown: ![](data:image/png;base64,...)
+ *  · 少数直接复用 images 的 data[] 结构 */
+function parseChatImageResponse(resp, prompt) {
+  const data = parseRespJSON(resp);
+  throwIfNotOk(resp, data);
+  const images = [];
+  const respMime = respMimeOf(data, resp);
+  const pushUrl = (u) => {
+    if (!u || typeof u !== 'string') return;
+    const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(u);
+    if (m) { images.push({ b64: m[2], mime: m[1], revised_prompt: prompt }); return; }
+    if (/^https?:\/\//i.test(u)) images.push({ url: u, mime: respMime, revised_prompt: prompt });
+  };
+  const pushB64 = (b, mime) => {
+    if (b && typeof b === 'string') images.push({ b64: b, mime: mime || respMime, revised_prompt: prompt });
+  };
+  const walk = (v) => {
+    if (!v) return;
+    if (typeof v === 'string') {
+      const re = /data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)/gi;
+      let m, found = false;
+      while ((m = re.exec(v))) { pushB64(m[2], m[1]); found = true; }
+      if (found) return;
+      const t = v.trim();
+      if (/^https?:\/\/\S+\.(png|jpe?g|webp)/i.test(t)) pushUrl(t);
+      return;
+    }
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    if (typeof v === 'object') {
+      if (v.image_url) { pushUrl(typeof v.image_url === 'string' ? v.image_url : v.image_url.url); return; }
+      const inl = v.inline_data || v.inlineData;
+      if (inl) { pushB64(inl.data, inl.mime_type || inl.mimeType); return; }
+      if (v.b64_json) { pushB64(v.b64_json, v.mime || v.mime_type); return; }
+      if (v.url) { pushUrl(v.url); return; }
+      // 有的中转把裸 base64 放 data 字段; 用长度做个下限, 避免把短文本当图片
+      if (typeof v.data === 'string' && v.data.length > 1000) { pushB64(v.data, v.mime_type || v.mimeType); return; }
+      // Gemini: candidate.content.parts[] / content.parts[]
+      if (v.parts) { walk(v.parts); return; }
+      if (v.content) { walk(v.content); return; }
+    }
+  };
+  const choice = (data.choices && data.choices[0]) || {};
+  const msg = choice.message || choice.delta || {};
+  if (msg.images) walk(msg.images);
+  if (msg.content) walk(msg.content);
+  if (!images.length && data.data) walk(data.data);
+  if (!images.length && data.output) walk(data.output);
+  // 直连 Gemini 原生格式(没经过 OpenAI 兼容层的中转)
+  if (!images.length && data.candidates) walk(data.candidates);
+  if (!images.length) {
+    throw new Error('Chat 接口未返回图片（该模型可能不支持 chat 出图，或中转未开启）: '
+      + String(resp.body || '').slice(0, 200));
+  }
   return images;
 }
 
