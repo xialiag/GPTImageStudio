@@ -96,7 +96,8 @@ object DebugServer {
                 // 真机 DOM/状态诊断: 在 WebView 主线程执行一段 JS 并把结果原样返回。
                 // 只在不方便的场合用(UI 自动化点不到、需要看闭包内部状态);
                 // release 版进不来(上面的 BuildConfig.DEBUG 门禁)。
-                path == "/eval" -> evalScript(query["code"] ?: "")
+                // 同时接受 code / js: 两个客户端参数名历史上不一致, 只认一个会让另一方静默拿到空串
+                path == "/eval" -> evalScript(query["code"] ?: query["js"] ?: "")
                 else -> statusHtml(query)
             }
             val ct = if (path == "/logs" && !query.containsKey("view")) "application/json" else "text/html"

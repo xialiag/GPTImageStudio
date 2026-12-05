@@ -1178,6 +1178,76 @@ const undoThenDeleteAgain = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 41. 参考图来源选择: 三个来源都能列出, 复用来��按最近使用排序 ----------
+const reusePickerSources = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 200, id: 'h2', prompt: 'b', savedPath: base + 'b.png', format: 'png', mime: 'image/png' },
+      { timestamp: 100, id: 'h1', prompt: 'a', savedPath: base + 'a.png', refSavedPath: base + 'ref.png', format: 'png', mime: 'image/png' }
+    ]));
+    localStorage.setItem('gpt_refHistory', JSON.stringify([
+      { savedPath: base + 'up1.png', name: 'up1', mime: 'image/png', ts: 50 }
+    ]));
+    // b.png 最近被当参考图用过 → 应排最前
+    localStorage.setItem('gpt_recentRef', JSON.stringify([base + 'b.png']));
+    var src = _reuseSources();
+    var paths = src.map(function (x) { return x.path.split('/').pop(); });
+    var tags = {};
+    src.forEach(function (x) { tags[x.path.split('/').pop()] = x.tag; });
+    return JSON.stringify({ paths: paths, first: paths[0], tags: tags, n: src.length });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.n >= 4, '应同时列出生图结果/参考图/上传过的参考图, 实际 ' + x.n);
+  assert.equal(x.first, 'b.png', '最近当参考图用过的应排最前, 实际 ' + x.first);
+  assert.equal(x.tags['up1.png'], '参考', '参考图历史的条目应标为参考');
+  assert.equal(x.tags['a.png'], '生成', '生成结果应标为生成');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+
+// ---------- 42. 刷新历史不重建未变化的卡片(缩略图不该重新加载) ----------
+const historyIncrementalRefresh = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    var h = [0,1,2].map(function(i){ return { timestamp: 1000+i, id: 'k'+i, prompt: 'p'+i, savedPath: base+'p'+i+'.png', format: 'png', mime: 'image/png' }; });
+    localStorage.setItem('gpt_history', JSON.stringify(h));
+    window.__reads = 0;
+    switchTab('history');
+    await sleep(1200);
+    var grid = document.getElementById('historyGrid');
+    var nodes = Array.prototype.slice.call(grid.children);
+    var reads1 = window.__reads;
+    // 只改最后一条的提示词, 前两条内容没变
+    var h2 = JSON.parse(localStorage.getItem('gpt_history'));
+    h2[2].prompt = 'p2-改过';
+    localStorage.setItem('gpt_history', JSON.stringify(h2));
+    loadHistory();
+    await sleep(900);
+    var nodes2 = Array.prototype.slice.call(grid.children);
+    return JSON.stringify({
+      same0: nodes[0] === nodes2[0],
+      same1: nodes[1] === nodes2[1],
+      changed2: nodes[2] !== nodes2[2],
+      newText: (nodes2[2].textContent || '').indexOf('改过') >= 0,
+      readsDelta: window.__reads - reads1
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.same0, true, '未变化的卡片应复用同一个 DOM 节点(不重建)');
+  assert.equal(x.same1, true, '未变化的卡片应复用同一个 DOM 节点(不重建)');
+  assert.equal(x.changed2, true, '内容变化的卡片应重建');
+  assert.equal(x.newText, true, '重建后应显示新提示词');
+  assert.equal(x.readsDelta, 0, '刷新不应重新读盘, 实际新增 ' + x.readsDelta);
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -1654,6 +1724,7 @@ const historyCardLayout = async (page) => {
       favInInfo: inInfo('.hi-fav'),
       delInInfo: inInfo('.hi-del'),
       reuseInInfo: inInfo('.hi-reuse'),
+      moreInMedia: inMedia('.hi-more'),
       badgeInMedia: inMedia('.hi-badge'),
       lines: promptCss.webkitLineClamp,
       overflowHidden: promptCss.overflow === 'hidden',
@@ -1664,20 +1735,26 @@ const historyCardLayout = async (page) => {
         return !!(ar && pr && ar.parentElement === pr);
       })(),
       mediaDirect: !!(media && media.parentElement === card),
-      timeText: (card.querySelector('.hi-time') || {}).textContent || ''
+      timeText: (card.querySelector('.hi-time') || {}).textContent || '',
+      titleFull: !!(card.querySelector('.hi-prompt') || {}).title
     });
   })()`);
   const x = JSON.parse(r);
   assert.ok(!x.err, '历史卡片应渲染出来: ' + x.err);
   assert.ok(x.hasMedia && x.hasInfo, '卡片应分为图片区 + 信息条两部分');
-  assert.ok(!x.favInMedia && !x.delInMedia && !x.reuseInMedia,
-    '收藏/删除/填入不能浮在图片上(旧设计的根本问题)');
-  assert.ok(x.favInInfo && x.delInInfo && x.reuseInInfo, '三个操作都应在信息条内');
+  // 设计变更: 收藏/删除收敛到图片右上角一个"更多"按钮(原来是常驻在信息条里, 150px 宽的
+  // 卡片上会把提示词挤成一个字), 信息条只留"填入"。
+  assert.ok(x.moreInMedia, '"更多"(收藏/删除)应在图片区右上角');
+  assert.ok(x.reuseInInfo, '"填入"应留在信息条内');
+  assert.ok(!x.favInInfo && !x.delInInfo, '收藏/删除不再常驻信息条');
   assert.ok(x.badgeInMedia, '类型徽标应留在图片区');
   assert.ok(x.mediaDirect && x.promptRowDirect && x.actionsDirect,
     '卡片结构必须是: 图片区 + (提示词行 + 操作行)');
   assert.ok(!x.actionsNotInPromptRow, '操作行不能塞进提示词行里');
-  assert.equal(String(x.lines), '2', '提示词应显示两行(单行放不下内容)');
+  // 设计变更: 卡片压成紧凑单行, 提示词单行省略(title 属性保留全文)
+  assert.ok(x.lines === 'none' || x.lines === '', '提示词应为单行省略: 实际 ' + x.lines);
+  assert.ok(x.overflowHidden, '提示词需 overflow:hidden 才能省略');
+  assert.ok(x.titleFull, '提示词全文应保留在 title 里');
   assert.ok(/^\d{2}:\d{2}$|^\d{2}-\d{2}$/.test(x.timeText),
     '卡片应显示时间戳(区分同一提示词的多次生成), 实际: "' + x.timeText + '"');
   assert.ok(x.overflowHidden, '提示词需裁切溢出');
@@ -2322,7 +2399,7 @@ const favoriteByIdIndependent = async (page) => {
     var favOf = {};
     cards.forEach(function (c) {
       var p = (c.querySelector('.hi-prompt') || {}).textContent || '';
-      var f = c.querySelector('.hi-fav');
+      var f = c.querySelector('.hi-more');   // 收藏态现在体现在更多按钮上
       favOf[p] = !!(f && f.classList.contains('faved'));
     });
     return JSON.stringify({ after1: after1, after2: after2, after3: after3, favOf: favOf });
@@ -2523,6 +2600,8 @@ const CASES = [
   ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
   ['画布: 旋转后蒙版跟随', canvasRotateKeepsMaskAligned],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
+  ['刷新历史不重建未变化卡片', historyIncrementalRefresh],
+  ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
   ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
   ['选模型自动切 API 形态', apiModeAutoRoute],

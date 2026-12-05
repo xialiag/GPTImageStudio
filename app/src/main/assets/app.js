@@ -3003,6 +3003,34 @@ function _markRecentRef(path) {
   safeSetItem('gpt_recentRef', JSON.stringify(arr.slice(0, 30)));
 }
 
+/** 历史卡片的"更多"菜单: 收藏 / 删除。
+ *  原来这两个按钮常驻在信息条里, 150px 宽的卡片上把提示词挤成 "赛…" 一个字。 */
+function openHistoryActions(key) {
+  const history = getHistory();
+  const item = history.find(function (h) { return historyKey(h) === key || String(h.timestamp) === String(key); });
+  if (!item) { showToast('记录已不存在', 'warn'); return; }
+  const isFav = state.favHistory.includes(historyKey(item));
+  const body = document.createElement('div');
+  body.className = 'src-list';
+  const mk = function (label, danger, onClick) {
+    const b = document.createElement('button');
+    b.className = 'src-item' + (danger ? ' danger' : '');
+    const t = document.createElement('span');
+    t.className = 'src-txt';
+    const bb = document.createElement('b');
+    bb.textContent = label;
+    t.appendChild(bb);
+    b.appendChild(t);
+    b.onclick = function () { closeReusePicker(); onClick(); };
+    return b;
+  };
+  body.appendChild(mk(isFav ? '取消收藏' : '收藏', false, function () { toggleFavHistory(historyKey(item)); }));
+  body.appendChild(mk('填入生成页', false, function () { reuseHistoryItem(historyKey(item)); }));
+  body.appendChild(mk('预览大图', false, function () { openPreview(item, ''); }));
+  body.appendChild(mk('删除', true, function () { confirmDeleteHistory(historyKey(item)); }));
+  _openReusePicker(body, '这张图');
+}
+
 function closeReusePicker() {
   if (_reusePickerEl && _reusePickerEl.parentNode) _reusePickerEl.parentNode.removeChild(_reusePickerEl);
   _reusePickerEl = null;
@@ -5538,7 +5566,15 @@ function loadHistory() {
   }
 
   empty.classList.add('hidden');
-  grid.innerHTML = '';
+  // 刷新时复用已有卡片节点: 之前每次 loadHistory 都 innerHTML='' 全量重建, 已经加载好
+  // 的缩略图 <img> 被丢弃再重建, 即使缩略图缓存命中也要重新解码绘制 —— 用户看到的是
+  // "整页闪一下、图片重新出现"。按 key 复用节点后, 未变化的卡片原地不动。
+  const prevNodes = new Map();
+  Array.prototype.forEach.call(grid.children, function (el) {
+    const k = el.getAttribute && (el.getAttribute('data-id') || el.getAttribute('data-ts'));
+    if (k) prevNodes.set(k, el);
+  });
+  const keepKeys = new Set();
 
   filtered.forEach((item, idx) => {
     const isVideo = item.kind === 'video';
@@ -5571,6 +5607,9 @@ function loadHistory() {
       : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
 
     const div = document.createElement('div');
+    // 内容签名: 决定能否复用旧节点(提示词/收藏/类型/时间任一变化都要重建)
+    const _sig = [item.timestamp, item.id || '', item.prompt || '', item.isEdit ? 1 : 0,
+      item.kind || 'image', isFav ? 1 : 0, item.mime || ''].join('|');
     div.className = 'history-item' + (isFav ? ' faved' : '');
     div.setAttribute('data-ts', item.timestamp);
     if (item.id) div.setAttribute('data-id', item.id);
@@ -5584,6 +5623,7 @@ function loadHistory() {
       <div class="hi-media">
         ${isVideo ? '<video src="' + mediaSrc + '" controls playsinline preload="metadata"></video>' : '<img' + (mediaSrc ? ' src="' + mediaSrc + '"' : '') + ' alt="" loading="lazy">'}
         <span class="hi-badge ${item.isEdit ? 'edit' : (isVideo ? 'video' : 'gen')}">${isVideo ? '视频' : (item.isEdit ? '图生图' : '文生图')}</span>
+        <button class="hi-more ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();openHistoryActions(${JSON.stringify(favKey)})" title="更多">${favIcon}</button>
       </div>
       <div class="hi-info">
         <div class="hi-prompt-row">
@@ -5591,9 +5631,7 @@ function loadHistory() {
           <span class="hi-time">${escapeHtml(fmtCardTime(item.timestamp))}</span>
         </div>
         <div class="hi-actions">
-          <button class="hi-fav ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();toggleFavHistory(${JSON.stringify(favKey)})" title="收藏">${favIcon}</button>
-          <button class="hi-reuse" onclick="event.stopPropagation();reuseHistoryItem(${JSON.stringify(favKey)})">填入</button>
-          <button class="hi-del" onclick="event.stopPropagation();confirmDeleteHistory(${JSON.stringify(favKey)})" title="删除">✕</button>
+          <button class="hi-reuse" onclick="event.stopPropagation();reuseHistoryItem(${JSON.stringify(favKey)})" title="把提示词/参数/参考图填回生成页">填入</button>
         </div>
       </div>`;
     // 视频封面: 没 poster 时 <video> 显示纯黑, 用户以为生成失败
@@ -5639,6 +5677,19 @@ function loadHistory() {
       if (e.shiftKey) { openHistoryCompare(item, curSrcOf()); return; }
       openPreview(item, curSrcOf());
     };
+    // 复用已有节点(见上面 prevNodes): 只对新增/内容变化的卡片重建
+    const _key = item.id || String(item.timestamp);
+    const _old = prevNodes.get(_key) || prevNodes.get(String(item.timestamp));
+    keepKeys.add(_key);
+    // 复用前提: 节点内容没变 **且** 它当前还在 grid 里。
+    // 删除动画会把节点从 DOM 移除(但对象仍被 prevNodes 持有), 撤销删除时若不校验
+    // 就会把一个已摘除的节点 append 回来 —— 实测表现为"撤销后卡片数不对"。
+    if (_old && !_old._removing && _old._sig === _sig && _old.parentNode === grid) {
+      grid.appendChild(_old);   // 内容没变: 原地移动, 缩略图不重新加载
+      return;
+    }
+    if (_old && _old.parentNode) _old.parentNode.removeChild(_old);
+    div._sig = _sig;
     grid.appendChild(div);
     // 落盘历史图(无 b64 缺省内存): 缓存读文件填充
     // 关键: 120 张 × 3MB PNG 全量解码常驻会把 WebView 渲染进程内存打爆(闪退) + 主线程连续 big image decode(卡顿)
@@ -5653,6 +5704,10 @@ function loadHistory() {
         if (vd) lazyLoadImage(div, item.savedPath, null, function (src) { if (src && vd.isConnected) vd.src = src; });
       }
     }
+  });
+  // 清掉本次筛选里不再存在的旧卡片(删除/筛选变化)
+  prevNodes.forEach(function (el, k) {
+    if (!keepKeys.has(k) && el.parentNode === grid) grid.removeChild(el);
   });
   renderRefHistory();
 }
@@ -5755,6 +5810,7 @@ function _histPump() {
         // 占位必须放进图片区(.hi-media), 不能挂卡片根节点:
         // 根节点是 column 布局, 占位会被当成第二个区块塞在图片区下面,
         // 把卡片撑高一整块, 徽标也浮在一片空白上。
+        job.el.classList.add('is-lost');   // 卡片变矮: 图丢了不该继续占一个正方形
         const host = job.el.querySelector('.hi-media') || job.el;
         if (!host.querySelector('.img-lost')) {
           const ph = document.createElement('div');
@@ -6095,6 +6151,10 @@ function animateRemoveHistory(ts) {
   const domKey = function (x) { return x.getAttribute('data-id') || x.getAttribute('data-ts'); };
   const firstPos = {};
   others.forEach(function(x) { firstPos[domKey(x)] = x.getBoundingClientRect().top; });
+  // 标记为"正在移除": 撤销删除会重新 loadHistory, 若此时复用这个节点,
+  // 随后这里的 setTimeout 仍会把它从 DOM 里摘掉 → 卡片数少一张(实测撤销后只剩 1 张)。
+  el._sig = null;
+  el._removing = true;
   // 删除项淡出
   el.style.transition = 'opacity .25s ease, transform .25s ease';
   el.style.opacity = '0';
@@ -6676,6 +6736,8 @@ function escapeHtml(str) {
     const vv = window.visualViewport;
     if (!vv) return;
     const ime = Math.max(0, vv.height > 0 ? (window.innerHeight - vv.height - vv.offsetTop) : 0);
+    // 键盘占用高度 > 80px 视为已弹出: 给 #content 留出底部空间, 避免最后一条内容被盖住
+    document.body.classList.toggle('ime-open', ime > 80);
     // 用可视区底部与输入框底部的差值判断是否被遮住
     const rect = el.getBoundingClientRect();
     const overlap = rect.bottom - (vv.offsetTop + vv.height) + 24;
@@ -6693,6 +6755,10 @@ function escapeHtml(str) {
     // 用 rAF 合并成一帧一次
     let _rafId = 0;
     window.visualViewport.addEventListener('resize', () => {
+      // 键盘收起时也要把标记清掉, 否则底部会一直留一块空白
+      const _vv = window.visualViewport;
+      const _ime = Math.max(0, _vv && _vv.height > 0 ? (window.innerHeight - _vv.height - _vv.offsetTop) : 0);
+      if (_ime <= 80) document.body.classList.remove('ime-open');
       if (_rafId) return;
       _rafId = requestAnimationFrame(function () {
         _rafId = 0;
