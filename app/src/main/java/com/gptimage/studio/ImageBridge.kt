@@ -316,10 +316,7 @@ class ImageBridge(
             val out = JSONArray()
             try {
                 val tree = Uri.parse(treeUriStr)
-                val docId = androidx.documentfile.provider.DocumentFile.getTreeDocumentId(tree)
-                val children = Uri.parse(treeUriStr).buildUpon()
-                    .appendPath("document")
-                    .appendPath(androidx.documentfile.provider.DocumentFile.getTreeDocumentId(tree).toString())
+                val docId = android.provider.DocumentsContract.getTreeDocumentId(tree)
                 // 用 DocumentsContract 遍历: 比 DocumentFile 快且能拿到 size/mtime
                 val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
                     tree, docId

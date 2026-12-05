@@ -2750,6 +2750,264 @@ function pickImage() {
   }
 }
 
+/** 添加参考图的统一入口: 一个按钮, 弹出三个来源(相册/用过的图/文件夹)。
+ *  之前把两个按钮直接摆在虚线框里, 图标没有尺寸约束被撑满, 视觉上很丑。 */
+function openAddImageSheet() {
+  const body = document.createElement('div');
+  body.className = 'src-list';
+  const mk = function (icon, title, desc, onClick) {
+    const b = document.createElement('button');
+    b.className = 'src-item';
+    b.innerHTML = '<span class="src-ico">' + icon + '</span>'
+      + '<span class="src-txt"><b></b><i></i></span>'
+      + '<span class="src-arrow">›</span>';
+    b.querySelector('b').textContent = title;
+    b.querySelector('i').textContent = desc;
+    b.onclick = function () { closeReusePicker(); onClick(); };
+    return b;
+  };
+  const I = {
+    album: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>',
+    history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  };
+  body.appendChild(mk(I.history, '用过的图', '生成结果与上传过的参考图', openReusePicker));
+  body.appendChild(mk(I.folder, '按文件夹选', '选一个目录，列出里面的图片', pickImageFromDirectory));
+  body.appendChild(mk(I.album, '系统相册', '从手机相册选择（多选）', pickImage));
+  _openReusePicker(body, '添加参考图');
+}
+
+// ===== 复用选择器: 从"生成结果 + 用过的参考图"里挑, 不用在系统相册翻 =====
+// 系统相册几千张图里找一张要复用的图非常难, 而用户真正想复用的几乎都是自己生成过/上传过的。
+function _reuseSources() {
+  const out = [];
+  const seen = new Set();
+  const push = function (path, name, ts, tag) {
+    if (!path || seen.has(path) || out.length >= 120) return;
+    seen.add(path);
+    out.push({ path: path, name: name || path.split('/').pop(), ts: ts || 0, tag: tag });
+  };
+  // 1. 生成历史(最新的在前)。也把"最近一次当参考图用过"的时间算进排序键,
+  //    这样刚用过的图会排在前面, 连续迭代时不用每次往下翻。
+  const recentlyUsed = (function () {
+    const m = {};
+    parseArray('gpt_recentRef').forEach(function (p, i) { m[p] = 1e15 - i; });
+    return m;
+  })();
+  const hist = getHistory().slice().sort(function (a, b) { return (b.timestamp || 0) - (a.timestamp || 0); });
+  hist.forEach(function (h) {
+    if (h.savedPath) push(h.savedPath, h.name, h.timestamp, '生成');
+    if (h.refSavedPath) push(h.refSavedPath, null, h.timestamp, '参考');
+    (h.refSavedPaths || []).forEach(function (p) { push(p, null, h.timestamp, '参考'); });
+  });
+  // 2. 参考图历史(上传过但可能没用于生成) —— "用过的图"也包括这些
+  parseArray('gpt_refHistory').forEach(function (r) {
+    if (r && r.savedPath) push(r.savedPath, r.name, r.ts, '参考');
+  });
+  // 最近当参考图用过的排最前(稳定排序: 其余保持生成的倒序)
+  out.sort(function (a, b) {
+    const ra = recentlyUsed[a.path] || 0;
+    const rb = recentlyUsed[b.path] || 0;
+    if (ra === rb) return 0;
+    return rb - ra;
+  });
+  return out;
+}
+
+function openReusePicker() {
+  const items = _reuseSources();
+  if (!items.length) {
+    showToast('还没有生成或上传过的图片，可从相册或文件夹选择', 'warn');
+    return;
+  }
+  const body = document.createElement('div');
+  body.className = 'reuse-grid';
+  items.forEach(function (it) {
+    const cell = document.createElement('button');
+    cell.className = 'reuse-cell';
+    cell.title = it.name;
+    const img = document.createElement('img');
+    img.alt = '';
+    img.loading = 'lazy';
+    cell.appendChild(img);
+    const tag = document.createElement('span');
+    tag.className = 'reuse-tag';
+    tag.textContent = it.tag;
+    cell.appendChild(tag);
+    // 便捷性: 点击即加入并打勾, 面板不关 —— 连续挑多张不用反复打开;
+    // 长按看大图确认是不是要的那张。
+    let lpTimer = null, lpFired = false;
+    cell.addEventListener('touchstart', function () {
+      lpFired = false;
+      lpTimer = setTimeout(function () { lpFired = true; _peekImage(it.path); }, 500);
+    }, { passive: true });
+    ['touchend', 'touchmove', 'touchcancel'].forEach(function (ev) {
+      cell.addEventListener(ev, function () { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } });
+    });
+    cell.onclick = function () {
+      if (lpFired) { lpFired = false; return; }
+      if (cell.classList.contains('picked')) return;
+      cell.classList.add('picked');
+      cachedReadFile(it.path).then(function (dataUrl) {
+        const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl || '');
+        if (!m) { cell.classList.remove('picked'); showToast('这张图已不在了', 'error'); return; }
+        return addRefImage(m[2], it.name, m[1]).then(function () {
+          _bumpReuseCount(1);
+          _markRecentRef(it.path);
+        }).catch(function (e) {
+          cell.classList.remove('picked');
+          showToast('添加失败: ' + formatErr(e), 'error');
+        });
+      });
+    };
+    body.appendChild(cell);
+    // 缩略图按需读, 逐张填充(避免一次性读 120 张原图); 读不到要给占位, 否则是一个空框
+    const markLost = function () {
+      if (!cell.isConnected || img.getAttribute('src')) return;
+      cell.classList.add('lost');
+      img.remove();
+      const ph = document.createElement('span');
+      ph.className = 'reuse-lost';
+      ph.textContent = '已失效';
+      cell.appendChild(ph);
+    };
+    cachedReadFile(it.path).then(function (u) {
+      if (!u) return markLost();
+      if (cell.isConnected) img.src = u;
+    }).catch(markLost);
+  });
+  _openReusePicker(body, '选择用过的图片');
+}
+
+// ===== 按目录选图: SAF 选文件夹 → 原生列图片 → 网格选择 =====
+function pickImageFromDirectory() {
+  if (!hasNativeBridge() || !NativeBridge.pickImageDirectory) {
+    showToast('当前版本不支持文件夹选择', 'warn');
+    return;
+  }
+  bridgeInvoke('pickImageDirectory').then(function (treeUri) {
+    if (!treeUri) return;   // 用户取消
+    showToast('正在读取文件夹...');
+    safeSetItem('gpt_lastDir', treeUri);
+    return bridgeInvoke('listImagesInDirectory', treeUri).then(function (list) {
+      const arr = Array.isArray(list) ? list : [];
+      if (!arr.length) { showToast('这个文件夹里没有图片', 'warn'); return; }
+      _openDirImageGrid(arr, treeUri);
+    });
+  }).catch(function (e) { showToast('读取文件夹失败: ' + formatErr(e), 'error'); });
+}
+
+function _openDirImageGrid(list, treeUri) {
+  const body = document.createElement('div');
+  body.className = 'reuse-grid';
+  const head = document.createElement('div');
+  head.className = 'reuse-head';
+  head.textContent = '共 ' + list.length + ' 张，点选加入参考图';
+  body.appendChild(head);
+  list.forEach(function (f) {
+    const cell = document.createElement('button');
+    cell.className = 'reuse-cell';
+    cell.title = f.name + (f.size ? ' · ' + Math.round(f.size / 1024) + 'KB' : '');
+    const img = document.createElement('img');
+    img.alt = '';
+    img.loading = 'lazy';
+    cell.appendChild(img);
+    const tag = document.createElement('span');
+    tag.className = 'reuse-tag';
+    tag.textContent = f.name.length > 12 ? f.name.slice(0, 10) + '…' : f.name;
+    cell.appendChild(tag);
+    cell.onclick = function () {
+      if (cell.classList.contains('picked')) return;
+      cell.classList.add('picked');
+      bridgeInvoke('readImageUriAsync', f.uri).then(function (dataUrl) {
+        const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl || '');
+        if (!m) { cell.classList.remove('picked'); showToast('读取失败（可能超过 10MB）', 'error'); return; }
+        return addRefImage(m[2], f.name, m[1]).then(function () { _bumpReuseCount(1); })
+          .catch(function (e) { cell.classList.remove('picked'); showToast('添加失败: ' + formatErr(e), 'error'); });
+      }).catch(function () { cell.classList.remove('picked'); });
+    };
+    body.appendChild(cell);
+    // 缩略图惰性加载: 进入视口再读
+    const io = new IntersectionObserver(function (es) {
+      if (!es.some(function (e) { return e.isIntersecting; })) return;
+      io.disconnect();
+      bridgeInvoke('readImageUriAsync', f.uri).then(function (u) {
+        if (u && cell.isConnected) img.src = u;
+      }).catch(function () {});
+    });
+    io.observe(cell);
+  });
+  _openReusePicker(body, '文件夹图片');
+}
+
+// 轻量全屏抽屉(自建, 不与 dialog/modelSheet 抢 DOM)
+let _reusePickerEl = null;
+function _openReusePicker(body, title) {
+  closeReusePicker();
+  _reuseCount = 0;
+  const mask = document.createElement('div');
+  mask.className = 'reuse-mask';
+  const panel = document.createElement('div');
+  panel.className = 'reuse-panel';
+  const head = document.createElement('div');
+  head.className = 'reuse-panel-head';
+  const t = document.createElement('span');
+  t.textContent = title;
+  const x = document.createElement('button');
+  x.className = 'reuse-close';
+  x.textContent = '✕';
+  x.onclick = closeReusePicker;
+  head.appendChild(t);
+  const hint = document.createElement('span');
+  hint.id = 'reuseCountHint';
+  hint.className = 'reuse-count';
+  hint.textContent = _reuseCount > 0 ? ('已选 ' + _reuseCount + ' 张') : '';
+  head.appendChild(hint);
+  head.appendChild(x);
+  panel.appendChild(head);
+  const scroll = document.createElement('div');
+  scroll.className = 'reuse-panel-body';
+  scroll.appendChild(body);
+  panel.appendChild(scroll);
+  mask.appendChild(panel);
+  mask.onclick = function (e) { if (e.target === mask) closeReusePicker(); };
+  document.body.appendChild(mask);
+  _reusePickerEl = mask;
+}
+
+let _reuseCount = 0;
+function _bumpReuseCount(n) {
+  _reuseCount += n;
+  const el = document.getElementById('reuseCountHint');
+  if (el) el.textContent = '已选 ' + _reuseCount + ' 张';
+  if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) {} }
+}
+
+/** 长按看大图: 挑图时最常见的需求是"确认是不是这张" */
+function _peekImage(src) {
+  if (!src) return;
+  const mask = document.createElement('div');
+  mask.className = 'peek-mask';
+  const img = document.createElement('img');
+  img.src = src;
+  mask.appendChild(img);
+  mask.onclick = function () { mask.remove(); };
+  document.body.appendChild(mask);
+}
+
+/** 记录最近被当作参考图用过的路径(最多 30 条), 供复用选择器排序 */
+function _markRecentRef(path) {
+  if (!path) return;
+  const arr = parseArray('gpt_recentRef').filter(function (p) { return typeof p === 'string' && p !== path; });
+  arr.unshift(path);
+  safeSetItem('gpt_recentRef', JSON.stringify(arr.slice(0, 30)));
+}
+
+function closeReusePicker() {
+  if (_reusePickerEl && _reusePickerEl.parentNode) _reusePickerEl.parentNode.removeChild(_reusePickerEl);
+  _reusePickerEl = null;
+}
+
 function handleFileSelect(e) {
   const files = Array.from(e.target.files || []);
   if (!files.length) { return; }
