@@ -2986,15 +2986,18 @@ function _bumpReuseCount(n) {
 }
 
 /** 长按看大图: 挑图时最常见的需求是"确认是不是这张" */
+let _peekMask = null;
 function _peekImage(src) {
   if (!src) return;
+  if (_peekMask) { _peekMask.remove(); _peekMask = null; }
   const mask = document.createElement('div');
   mask.className = 'peek-mask';
   const img = document.createElement('img');
   img.src = src;
   mask.appendChild(img);
-  mask.onclick = function () { mask.remove(); };
+  mask.onclick = function () { mask.remove(); if (_peekMask === mask) _peekMask = null; };
   document.body.appendChild(mask);
+  _peekMask = mask;
 }
 
 /** 记录最近被当作参考图用过的路径(最多 30 条), 供复用选择器排序 */
@@ -3054,6 +3057,7 @@ function openHistoryActions(key) {
 function closeReusePicker() {
   if (_reusePickerEl && _reusePickerEl.parentNode) _reusePickerEl.parentNode.removeChild(_reusePickerEl);
   _reusePickerEl = null;
+  if (_peekMask) { _peekMask.remove(); _peekMask = null; }
 }
 
 function handleFileSelect(e) {
@@ -6792,6 +6796,14 @@ function escapeHtml(str) {
 // ===== 返回键: 由原生 OnBackPressedDispatcher 调用, 返回 true 表示已消费 =====
 // 层级从高到低: 模型抽屉 → 画布 → 对话框 → 预览 → 对比 → 非生成页(回生成页) → 退出
 window.handleBackPress = function () {
+  // 我加的面板(来源选择/图片网格/历史操作/焚决更多)必须最先关闭:
+  // 原来漏了这一层, 按返回键会直接切回生成页, 而面板还浮在上面。
+  if (typeof _reusePickerEl !== 'undefined' && _reusePickerEl) {
+    closeReusePicker(); return true;
+  }
+  if (typeof _peekMask !== 'undefined' && _peekMask) {
+    _peekMask.remove(); _peekMask = null; return true;
+  }
   if (typeof _modelSheet !== 'undefined' && _modelSheet && _modelSheet.classList.contains('open')) {
     closeModelSheet(); return true;
   }

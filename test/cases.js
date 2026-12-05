@@ -1272,6 +1272,32 @@ const urlPreviewAllModes = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 44. 返回键必须先关掉自己弹的面板, 而不是直接切页 ----------
+const backClosesPicker = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 9, id: 'b1', prompt: 'x', savedPath: base + 'b1.png', format: 'png', mime: 'image/png' }
+    ]));
+    switchTab('history');
+    openReusePicker();
+    var opened = !!document.querySelector('.reuse-mask');
+    var handled = window.handleBackPress();
+    var closed = !document.querySelector('.reuse-mask');
+    var stillHistory = (document.querySelector('.tab-page.active') || {}).id === 'page-history';
+    return JSON.stringify({ opened: opened, handled: handled, closed: closed, stillHistory: stillHistory });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.opened, true, '面板应打开');
+  assert.equal(x.handled, true, '返回键应被消费');
+  assert.equal(x.closed, true, '返回键应关掉面板');
+  assert.equal(x.stillHistory, true, '关面板时不应顺带切走页面');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2628,6 +2654,7 @@ const CASES = [
   ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
   ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
+  ['返回键先关面板', backClosesPicker],
   ['URL 预览跟随三种 API 形态', urlPreviewAllModes],
   ['选模型自动切 API 形态', apiModeAutoRoute],
   ['chat 模式解析三种图像响应', chatApiParsesImages, {
