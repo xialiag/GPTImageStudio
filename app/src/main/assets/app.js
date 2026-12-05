@@ -1873,9 +1873,11 @@ function updateUrlPreview() {
   const base = (state.baseUrl || '').trim();
   if (!base) { el.textContent = ''; return; }
   const modelsUrl = apiUrl(base, '/models');
+  // 三种形态各自对应不同端点 —— 用户靠这行确认自己配得对不对, 漏掉 chat 会显示成
+  // /v1/responses, 选 nano banana 时看到的地址是错的。
   const genUrl = state.apiMode === 'images'
     ? apiUrl(base, '/images/generations')
-    : apiUrl(base, '/responses');
+    : (state.apiMode === 'chat' ? apiUrl(base, '/chat/completions') : apiUrl(base, '/responses'));
   el.innerHTML = '<span class="up-label">实际请求</span>'
     + '<code>' + escapeHtml(modelsUrl) + '</code>'
     + '<span class="up-sep">·</span>'
@@ -3005,6 +3007,24 @@ function _markRecentRef(path) {
 
 /** 历史卡片的"更多"菜单: 收藏 / 删除。
  *  原来这两个按钮常驻在信息条里, 150px 宽的卡片上把提示词挤成 "赛…" 一个字。 */
+/** 焚决页的"更多": 导入 / 导出 这类低频操作, 从工具栏收进来, 一行只留高频项 */
+function openPromptMore() {
+  const body = document.createElement('div');
+  body.className = 'src-list';
+  const mk = function (label, desc, onClick) {
+    const b = document.createElement('button');
+    b.className = 'src-item';
+    b.innerHTML = '<span class="src-txt"><b></b><i></i></span><span class="src-arrow">›</span>';
+    b.querySelector('b').textContent = label;
+    b.querySelector('i').textContent = desc;
+    b.onclick = function () { closeReusePicker(); onClick(); };
+    return b;
+  };
+  body.appendChild(mk('导入焚决', '从 JSON 文件合并到当前库', importPrompts));
+  body.appendChild(mk('导出焚决', '把当前库导出为 JSON 文件', exportPrompts));
+  _openReusePicker(body, '焚决库');
+}
+
 function openHistoryActions(key) {
   const history = getHistory();
   const item = history.find(function (h) { return historyKey(h) === key || String(h.timestamp) === String(key); });

@@ -1248,6 +1248,30 @@ const historyIncrementalRefresh = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 43. URL 预览必须跟随三种 API 形态(chat 曾漏掉, 显示成 /responses) ----------
+const urlPreviewAllModes = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    state.baseUrl = 'https://relay.test';
+    state.apiKey = 'k';
+    var out = {};
+    ['responses', 'images', 'chat'].forEach(function (m) {
+      setApiMode(m);
+      var el = document.getElementById('urlPreview');
+      out[m] = (el && el.textContent) || '';
+    });
+    return JSON.stringify(out);
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.responses.indexOf('/v1/responses') >= 0, 'responses 应显示 /v1/responses: ' + x.responses);
+  assert.ok(x.images.indexOf('/v1/images/generations') >= 0, 'images 应显示 /v1/images/generations: ' + x.images);
+  assert.ok(x.chat.indexOf('/v1/chat/completions') >= 0, 'chat 应显示 /v1/chat/completions: ' + x.chat);
+  assert.ok(x.chat.indexOf('/v1/responses') < 0, 'chat 不应显示 responses 端点: ' + x.chat);
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2604,6 +2628,7 @@ const CASES = [
   ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
   ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
+  ['URL 预览跟随三种 API 形态', urlPreviewAllModes],
   ['选模型自动切 API 形态', apiModeAutoRoute],
   ['chat 模式解析三种图像响应', chatApiParsesImages, {
     mock: buildMock({ handlers: { httpRequest: `(function(){
