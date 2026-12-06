@@ -115,6 +115,7 @@ const state = {
   historyFilter: '',
   historyModeFilter: 'all',
   promptCat: 'all',
+  promptSearch: '',   // 焚决页搜索关键词(不持久化)
   customPrompts: [],
   // 预设焚决 (从 NativeBridge 的 fenjue.json 加载, 不硬编码在 JS)
   presetPrompts: [],
@@ -7146,6 +7147,14 @@ function setPromptCat(key) {
 
 // 渲染焚决列表 (预设库 / 我的库)
 let _promptRenderGen = 0;
+/** 焚决搜索: 输入即过滤(180ms 防抖, 与历史搜索一致), 同时匹配名称/提示词/标签 */
+let _promptSearchTimer = null;
+function onPromptSearch(v) {
+  state.promptSearch = String(v || '');
+  if (_promptSearchTimer) clearTimeout(_promptSearchTimer);
+  _promptSearchTimer = setTimeout(function () { _promptSearchTimer = null; renderPrompts(); }, 180);
+}
+
 function renderPrompts() {
   loadPresetPrompts();   // 懒加载: 首次进焚决页才读 150KB 预设
   renderCategories();
@@ -7155,7 +7164,15 @@ function renderPrompts() {
 
   const view = state.promptLibView;
   const all = view === 'preset' ? getAllPresets() : getAllPrompts();
-  const filtered = state.promptCat === 'all' ? all : all.filter(p => p.category === state.promptCat);
+  let filtered = state.promptCat === 'all' ? all : all.filter(p => p.category === state.promptCat);
+  const q = String(state.promptSearch || '').trim().toLowerCase();
+  if (q) {
+    filtered = filtered.filter(function (p) {
+      return String(p.name || '').toLowerCase().indexOf(q) >= 0
+        || String(p.prompt || '').toLowerCase().indexOf(q) >= 0
+        || (Array.isArray(p.tags) ? p.tags.join(' ') : '').toLowerCase().indexOf(q) >= 0;
+    });
+  }
   total.textContent = filtered.length + (view === 'preset' ? ' 条预设' : ' 条焚决');
 
   // 预设库/我的库 切换

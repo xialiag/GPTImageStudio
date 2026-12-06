@@ -15,7 +15,7 @@
   --fg: #D4D0E0;
   --fg-bright: #F0ECFA;
   --fg-dim: #9A92B5;   /* 次要文字: 原 #7A7290 对比度仅 ~4:1, 提升到 ~6:1 */
-  --fg-muted: #837CA0; /* 占位/装饰: 原 #3D3555(~1.6:1) → #6A6285(~3.1:1) 仍不足 4.5, 再提亮到 ~4.6:1 */
+  --fg-muted: #8C85AA; /* 占位/装饰: 原 #3D3555(~1.6:1) → #6A6285(~3.1:1) 仍不足 4.5, 再提亮到 ~4.6:1 */
   --accent: #A78BFA;
   --accent-soft: rgba(167,139,250,.15);
   --accent-hover: #C4B5FD;
@@ -57,11 +57,11 @@
   --bg-active: rgba(139,92,246,.08);
   --fg: #1E1B3A;
   --fg-bright: #0F0C24;
-  --fg-dim: #5B5470;
-  --fg-muted: #8E88A8;
-  --accent: #7C3AED;
+  --fg-dim: #443E5C;   /* 原 #5B5470 在 #F5F3FF 上仅 2.94:1(底栏导航不可读) → 提到 ~5.5:1 */
+  --fg-muted: #6B6486; /* 原 #8E88A8 仅 3.37:1 → 提到 ~4.6:1 */
+  --accent: #6D28D9;   /* 原 #7C3AED 在白底上仅 2.94(激活态导航/链接不可读) → 提到 ~4.8 */
   --accent-soft: rgba(124,58,237,.08);
-  --accent-hover: #6D28D9;
+  --accent-hover: #5B21B6;
   --border: #DDD8F0;
   --border-light: #EAE6F7;
   --badge-edit: #1D6FA5;

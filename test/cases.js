@@ -1677,6 +1677,108 @@ const promptsManageFlow = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 55. 焚决搜索: 名称/内容/标签都能匹配, 清空后恢复 ----------
+const promptsSearch = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var items = [];
+    for (var i = 0; i < 12; i++) {
+      items.push({
+        id: 's' + i, name: '焚决' + i,
+        prompt: i % 4 === 0 ? '赛博朋克霓虹' : ('普通内容' + i),
+        category: 'reality', tags: i % 3 === 0 ? ['夜景'] : [], builtin: false
+      });
+    }
+    state.customPrompts = items;
+    state.promptLibView = 'mine';
+    state.promptCat = 'all';
+    state.manageMode = false;
+    switchTab('prompts');
+    await sleep(600);
+    var allCount = document.querySelectorAll('.prompt-item').length;
+    onPromptSearch('赛博朋克');
+    await sleep(400);
+    var byContent = document.querySelectorAll('.prompt-item').length;
+    onPromptSearch('焚决1');
+    await sleep(400);
+    var byName = document.querySelectorAll('.prompt-item').length;
+    onPromptSearch('夜景');
+    await sleep(400);
+    var byTag = document.querySelectorAll('.prompt-item').length;
+    onPromptSearch('');
+    await sleep(400);
+    var restored = document.querySelectorAll('.prompt-item').length;
+    return JSON.stringify({ allCount: allCount, byContent: byContent, byName: byName, byTag: byTag, restored: restored });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.allCount, 12, '初始应渲染 12 条');
+  assert.equal(x.byContent, 3, '按内容搜"赛博朋克"应剩 3 条(i%4===0)');
+  assert.ok(x.byName >= 3, '按名称搜"焚决1"应至少命中 3 条(1/10/11)');
+  assert.equal(x.byTag, 4, '按标签搜"夜景"应剩 4 条(i%3===0 的 0/3/6/9)');
+  assert.equal(x.restored, 12, '清空搜索应恢复 12 条');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+
+// ---------- 56. 两种主题下的关键文字对比度都要达到 4.5:1 ----------
+// 深色/浅色各自有独立调色板, 浅色最初 --fg-dim 在 #F5F3FF 上只有 2.94(底栏导航不可读)。
+const contrastBothThemes = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    function lum(c){
+      var m = String(c).match(/[0-9.]+/g); if (!m) return null;
+      var r = +m[0]/255, g = +m[1]/255, b = +m[2]/255;
+      function f(v){ return v <= 0.03928 ? v/12.92 : Math.pow((v + 0.055)/1.055, 2.4); }
+      return 0.2126*f(r) + 0.7152*f(g) + 0.0722*f(b);
+    }
+    function bgOf(el){ var e = el; while (e) { var c = getComputedStyle(e).backgroundColor;
+      if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') return c; e = e.parentElement; } return 'rgb(255,255,255)'; }
+    function ratio(sel){
+      var el = document.querySelector(sel); if (!el) return null;
+      var l1 = lum(getComputedStyle(el).color), l2 = lum(bgOf(el));
+      if (l1 == null || l2 == null) return null;
+      return +((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2);
+    }
+    // 必须有卡片才有 .hi-time / .hi-prompt 可测
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 1, id: 'c1', prompt: '对比度测试', savedPath: base + 'c.png', format: 'png', mime: 'image/png' }
+    ]));
+    switchTab('history');
+    await sleep(600);
+    var out = {};
+    var themes = ['light', 'dark'];
+    for (var i = 0; i < themes.length; i++) {
+      var theme = themes[i];
+      state.theme = theme;
+      applyTheme();
+      // 等两帧: 刚设置 data-theme 时 getComputedStyle 可能还没重算
+      await sleep(120);
+      out[theme] = {
+        prompt: ratio('.hi-prompt'),
+        navActive: ratio('.nav-btn.active'),
+        navIdle: ratio('.nav-btn:not(.active)'),
+        time: ratio('.hi-time')
+      };
+    }
+    return JSON.stringify(out);
+  })()`);
+  const x = JSON.parse(r);
+  ['light', 'dark'].forEach(function (theme) {
+    ['prompt', 'navActive', 'navIdle', 'time'].forEach(function (k) {
+      const v = x[theme][k];
+      assert.ok(v !== null, theme + ' 主题下 ' + k + ' 元素必须存在; 实际 ' + JSON.stringify(x));
+      assert.ok(v >= 4.5, theme + ' 主题下 ' + k + ' 对比度应 >= 4.5, 实际 ' + v + ' | ' + JSON.stringify(x[theme]));
+    });
+  });
+  page.assertNoPageErrors();
+};
+
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -3038,6 +3140,8 @@ const CASES = [
   ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
   ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
+  ['双主题对比度达标', contrastBothThemes],
+  ['焚决搜索(名称/内容/标签)', promptsSearch],
   ['焚决管理态批量操作', promptsManageFlow],
   ['历史导出导入往返不丢字段', historyExportImportRoundTrip],
   ['图丢失有移除入口', lostImageHasRemove],

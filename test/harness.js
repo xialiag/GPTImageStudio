@@ -252,6 +252,9 @@ async function runSuite(name, fn, opts = {}) {
         : ext === '.json' ? 'application/json' : ext === '.html' ? 'text/html'
         : ext === '.mp4' ? 'video/mp4' : ext === '.webm' ? 'video/webm' : 'application/octet-stream';
       res.setHeader('Content-Type', type);
+      // 禁用缓存: 共享同一个 chromium 时, 改了 assets 后浏览器仍可能用旧 app.css/app.js,
+      // 导致变异验证假绿(改了源码但用例仍用旧样式)
+      res.setHeader('Cache-Control', 'no-store');
       res.end(buf);
     });
   });
@@ -375,6 +378,9 @@ async function runAll(cases) {
         : ext === '.json' ? 'application/json' : ext === '.html' ? 'text/html'
         : ext === '.mp4' ? 'video/mp4' : ext === '.webm' ? 'video/webm' : 'application/octet-stream';
       res.setHeader('Content-Type', type);
+      // 禁用缓存: 共享同一个 chromium 时, 改了 assets 后浏览器仍可能用旧 app.css/app.js,
+      // 导致变异验证假绿(改了源码但用例仍用旧样式)
+      res.setHeader('Cache-Control', 'no-store');
       res.end(buf);
     });
   });
