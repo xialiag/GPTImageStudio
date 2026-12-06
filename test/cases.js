@@ -1400,6 +1400,36 @@ const historyMoreMenuAndFilter = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 48. 参考图历史: 四张渲染 + 管理态勾选 + 清空 ----------
+const refHistoryManageFlow = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    var rh = [0,1,2,3].map(function(i){ return { savedPath: base + 'r' + i + '.png', name: 'r' + i, mime: 'image/png', ts: 1000 - i }; });
+    localStorage.setItem('gpt_refHistory', JSON.stringify(rh));
+    state.refHistManage = false;
+    switchTab('refhistory');
+    await sleep(400);
+    var rendered = document.querySelectorAll('.ref-history-item').length;
+    var countText = (document.getElementById('refHistoryCount') || {}).textContent;
+    // 进管理态后应有勾选框, 且不再有删除按钮
+    toggleRefHistManage();
+    await sleep(200);
+    var checkCount = document.querySelectorAll('.ref-history-item .ref-check').length;
+    var delCount = document.querySelectorAll('.ref-history-item .hi-del').length;
+    return JSON.stringify({ rendered: rendered, countText: countText, checkCount: checkCount, delCount: delCount });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.rendered, 4, '应渲染 4 张参考图历史');
+  assert.equal(x.countText, '4 张', '计数应为 4 张');
+  assert.equal(x.checkCount, 4, '管理态应有 4 个勾选框');
+  assert.equal(x.delCount, 0, '管理态不应再有删除按钮');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2754,6 +2784,7 @@ const CASES = [
   ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
   ['画布: 旋转后蒙版跟随', canvasRotateKeepsMaskAligned],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
+  ['参考图历史管理与计数', refHistoryManageFlow],
   ['历史更多菜单与模型筛选', historyMoreMenuAndFilter],
   ['刷新历史不重建未变化卡片', historyIncrementalRefresh],
   ['参考图来源列表与排序', reusePickerSources],
