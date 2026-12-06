@@ -1364,6 +1364,42 @@ const canvasSaveToGenerate = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 47. 历史"更多"菜单四动作齐全 + 模型筛选生效 ----------
+const historyMoreMenuAndFilter = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    var h = [
+      { timestamp: 1, id: 'm1', prompt: 'a', savedPath: base + 'a.png', format: 'png', mime: 'image/png', model: 'gpt-image-1' },
+      { timestamp: 2, id: 'm2', prompt: 'b', savedPath: base + 'b.png', format: 'png', mime: 'image/png', model: 'gemini-2.5-flash-image' },
+      { timestamp: 3, id: 'm3', prompt: 'c', savedPath: base + 'c.png', format: 'png', mime: 'image/png', model: 'gemini-2.5-flash-image' }
+    ];
+    localStorage.setItem('gpt_history', JSON.stringify(h));
+    state.favHistory = [];
+    switchTab('history');
+    await sleep(400);            // switchTab 的渲染在 setTimeout(0) 里
+    var all = document.querySelectorAll('.history-item').length;
+    setHistoryModel('gemini-2.5-flash-image');
+    await sleep(200);
+    var onlyGemini = document.querySelectorAll('.history-item').length;
+    setHistoryModel('');
+    // "更多"菜单
+    openHistoryActions('m1');
+    var labels = Array.prototype.slice.call(document.querySelectorAll('.reuse-mask .src-item b'))
+      .map(function (e) { return e.textContent; });
+    closeReusePicker();
+    return JSON.stringify({ all: all, onlyGemini: onlyGemini, labels: labels });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.all, 3, '应渲染 3 条');
+  assert.equal(x.onlyGemini, 2, '模型筛选应只剩 2 条 gemini');
+  assert.equal(x.labels, ['收藏', '填入生成页', '预览大图', '删除'], '"更多"菜单应有四个动作');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2718,6 +2754,7 @@ const CASES = [
   ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
   ['画布: 旋转后蒙版跟随', canvasRotateKeepsMaskAligned],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
+  ['历史更多菜单与模型筛选', historyMoreMenuAndFilter],
   ['刷新历史不重建未变化卡片', historyIncrementalRefresh],
   ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
