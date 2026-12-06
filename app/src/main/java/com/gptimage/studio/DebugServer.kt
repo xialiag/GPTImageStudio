@@ -47,13 +47,30 @@ object DebugServer {
                 ss.bind(java.net.InetSocketAddress(PORT))
                 serverSocket = ss
                 Logger.i("DebugServer", "启动于 http://${getIp()}:$PORT/")
-                while (running) {
-                    try {
-                        val sock = ss.accept()
-                        thread(isDaemon = true) { handle(sock) }
-                    } catch (e: Exception) {
-                        if (running) Logger.w("DebugServer", "accept: ${e.message}")
+                // 每连接一个线程且无上限: 连续发几十个 /eval(每个最多阻塞 5s)就会把
+                // 进程线程数拉满, 新建线程时 ART 的栈保护页安装失败 → 整个进程 SIGSEGV,
+                // 表现为"app 莫名其妙被杀"。改成固定小池 + 有界队列, 超出的连接直接关掉。
+                val worker = java.util.concurrent.ThreadPoolExecutor(
+                    2, 2, 30, java.util.concurrent.TimeUnit.SECONDS,
+                    java.util.concurrent.LinkedBlockingQueue<Runnable>(8),
+                    { r -> Thread(r, "dbgsrv-conn").apply { isDaemon = true } },
+                    java.util.concurrent.ThreadPoolExecutor.DiscardPolicy()
+                )
+                try {
+                    while (running) {
+                        try {
+                            val sock = ss.accept()
+                            try {
+                                worker.execute { handle(sock) }
+                            } catch (e: Exception) {
+                                runCatching { sock.close() }
+                            }
+                        } catch (e: Exception) {
+                            if (running) Logger.w("DebugServer", "accept: ${e.message}")
+                        }
                     }
+                } finally {
+                    worker.shutdownNow()
                 }
             } catch (e: Exception) {
                 synchronized(startLock) { running = false; serverSocket = null }
@@ -136,7 +153,7 @@ object DebugServer {
                 latch.countDown()
             }
         }
-        if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) return JSONObject.quote("timeout")
+        if (!latch.await(2500, java.util.concurrent.TimeUnit.MILLISECONDS)) return JSONObject.quote("timeout")
         return out.get()
     }
 

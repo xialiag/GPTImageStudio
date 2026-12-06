@@ -1298,6 +1298,72 @@ const backClosesPicker = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 45. 批处理开关: 打开后隐藏参考图区并显示批处理体, 关闭后还原 ----------
+const batchToggleFlow = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var t = document.getElementById('bmToggle');
+    if (!t) return JSON.stringify({ err: 'no-toggle' });
+    var body = document.getElementById('bmBody');
+    var refArea = document.getElementById('refImageArea');
+    var refSection = refArea ? refArea.closest('.section') : null;
+    var before = { on: t.checked, bodyHidden: body.classList.contains('hidden'),
+                   refShown: refSection ? refSection.style.display !== 'none' : null };
+    t.checked = true; t.dispatchEvent(new Event('change'));
+    var on = { active: BatchMode.isActive(), bodyHidden: body.classList.contains('hidden'),
+               refShown: refSection ? refSection.style.display !== 'none' : null };
+    t.checked = false; t.dispatchEvent(new Event('change'));
+    var off = { active: BatchMode.isActive(), bodyHidden: body.classList.contains('hidden'),
+                refShown: refSection ? refSection.style.display !== 'none' : null };
+    return JSON.stringify({ before: before, on: on, off: off });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(!x.err, '应有批处理开关: ' + r);
+  assert.equal(x.on.active, true, '打开后 BatchMode.isActive() 应为 true');
+  assert.equal(x.on.bodyHidden, false, '打开后应显示批处理体');
+  assert.equal(x.on.refShown, false, '打开后应隐藏参考图区(两者互斥)');
+  assert.equal(x.off.active, false, '关闭后应为非激活');
+  assert.equal(x.off.refShown, true, '关闭后应还原参考图区');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
+
+// ---------- 46. 画布保存后: 参考图/蒙版被同步到生成页, 并切回生成页 ----------
+// 这是用户真实路径: 历史预览 → 画布编辑 → 保存 → 回生成页 → 点生成(带蒙版局部重绘)
+const canvasSaveToGenerate = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    state.references = [];
+    state.refImageB64 = null;
+    state.maskB64 = null;
+    switchTab('history');
+    // 模拟画布导出的产物
+    var imgB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    var maskB64 = 'AAABAAEAAAAB';
+    applyEditedImageToGenerate('data:image/png;base64,' + imgB64, 'data:image/png;base64,' + maskB64, '画布里的提示词');
+    var active = (document.querySelector('.tab-page.active') || {}).id;
+    var p = document.getElementById('promptInput');
+    return JSON.stringify({
+      active: active,
+      refs: state.references.length,
+      refB64Len: (state.refImageB64 || '').length,
+      maskLen: (state.maskB64 || '').length,
+      prompt: p ? p.value : null,
+      refListRendered: document.querySelectorAll('#refList .ref-item, #refList > *').length
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.active, 'page-generate', '保存后应切回生成页');
+  assert.equal(x.refs, 1, '参考图应被设为编辑后的图');
+  assert.ok(x.refB64Len > 10, 'refImageB64 应被写入');
+  assert.ok(x.maskLen > 0, '蒙版应同步到 state.maskB64');
+  assert.equal(x.prompt, '画布里的提示词', '提示词应被覆盖');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2616,6 +2682,7 @@ const CASES = [
   }],
   ['渲染层幂等且回填所有输入', renderLayerIdempotent],
   ['全渲染路径注入扫描', xssAllRenderPaths],
+  ['批处理开关互斥', batchToggleFlow],
   ['批处理: 超量选择必须提示', batchOverflowHint],
   ['批处理: 跑完全部且还原参考图', batchRunAll, {
     mock: buildMock({ handlers: { httpRequest: `reply(id, { status: 200, headers: {}, body: JSON.stringify({ output: [{ type: 'image_generation_call', result: 'QUJD' }] }) })` } }),
@@ -2644,6 +2711,7 @@ const CASES = [
   ['参考图删除窗口结束后真删文件', refDeleteCommits, {
     mock: buildMock({ refHistory: [{ savedPath: '/f/only.png', name: 'only', mime: 'image/png', ts: 0 }] }),
   }],
+  ['画布保存回生成页', canvasSaveToGenerate],
   ['画布: 标注线宽冻结且关闭后不抛错', canvasAnnotationWidthFrozen],
   ['画布: 无蒙版导出 null', canvasMaskNullWhenEmpty],
   ['画布: 蒙版白=编辑区域语义', canvasMaskSemantics],
