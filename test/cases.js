@@ -1779,6 +1779,51 @@ const contrastBothThemes = async (page) => {
 };
 
 
+
+// ---------- 57. 设置页与日志页: 关键控件存在且可用 ----------
+const settingsAndLogsUsable = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    switchTab('settings');
+    await sleep(300);
+    var cards = document.querySelectorAll('#page-settings .setting-card').length;
+    var hasProfileList = !!document.getElementById('profileList');
+    var themeToggle = document.getElementById('darkModeToggle');
+    var dbgToggle = document.getElementById('debugServerToggle');
+    // 主题开关: 勾选后 data-theme 应变化
+    var beforeTheme = document.documentElement.getAttribute('data-theme');
+    themeToggle.checked = true;
+    themeToggle.dispatchEvent(new Event('change'));
+    await sleep(150);
+    var afterDark = document.documentElement.getAttribute('data-theme');
+    themeToggle.checked = false;
+    themeToggle.dispatchEvent(new Event('change'));
+    await sleep(150);
+    var afterLight = document.documentElement.getAttribute('data-theme');
+    // 日志页
+    openLogPage();
+    await sleep(300);
+    var pre = document.getElementById('debugLogView');
+    var logLen = pre ? pre.textContent.length : -1;
+    return JSON.stringify({
+      cards: cards, hasProfileList: hasProfileList,
+      hasThemeToggle: !!themeToggle, hasDebugToggle: !!dbgToggle,
+      beforeTheme: beforeTheme, afterDark: afterDark, afterLight: afterLight,
+      logLen: logLen
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.cards >= 8, '设置页应有多个配置卡片, 实际 ' + x.cards);
+  assert.equal(x.hasProfileList, true, '应有配置列表');
+  assert.equal(x.hasThemeToggle, true, '应有主题开关');
+  assert.equal(x.hasDebugToggle, true, '应有调试服务器开关');
+  assert.equal(x.afterDark, 'dark', '打开主题开关应切到 dark');
+  assert.equal(x.afterLight, 'light', '关闭主题开关应切到 light');
+  assert.ok(x.logLen > 0, '日志页应显示内容, 实际 ' + x.logLen);
+  page.assertNoPageErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -3140,6 +3185,7 @@ const CASES = [
   ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
   ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
+  ['设置页与日志页可用', settingsAndLogsUsable],
   ['双主题对比度达标', contrastBothThemes],
   ['焚决搜索(名称/内容/标签)', promptsSearch],
   ['焚决管理态批量操作', promptsManageFlow],
