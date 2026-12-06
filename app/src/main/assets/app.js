@@ -57,6 +57,8 @@ const state = {
   lastReverseRef: '',
   // 收藏焚决 ids
   favPrompts: [],
+  // 焚决库"只看收藏"筛选
+  promptFavOnly: false,
   // 收藏的历史图片 (timestamp 数组)
   favHistory: [],
   // 收藏的历史提示词 (提示词字符串数组)
@@ -1653,6 +1655,7 @@ function loadPersistedSettings() {
   state.posePresetPrompt = localStorage.getItem('gpt_posePresetPrompt') || '';
   // 收藏类数组同理: 必须是数组, 且元素类型要对(否则 includes/indexOf 比较会莫名失效)
   state.favPrompts = parseArray('gpt_favPrompts').filter(function (x) { return typeof x === 'string'; });
+  state.promptFavOnly = localStorage.getItem('gpt_promptFavOnly') === '1';
   state.favHistory = parseArray('gpt_favHistory').filter(function (x) { return typeof x === 'number' || typeof x === 'string'; });
   state.favPromptHistory = parseArray('gpt_favPromptHistory').filter(function (x) { return typeof x === 'string'; });
 
@@ -7309,6 +7312,17 @@ function renderCategories() {
     btn.onclick = () => setPromptCat(cat.key);
     c.appendChild(btn);
   });
+  // 只看收藏: 800 条上限的库里想把自己收藏的几条调出来, 原来只能搜关键词碰运气
+  const favBtn = document.createElement('button');
+  favBtn.className = 'prompt-cat prompt-cat-fav' + (state.promptFavOnly ? ' active' : '');
+  favBtn.textContent = '只看收藏';
+  favBtn.onclick = function () {
+    state.promptFavOnly = !state.promptFavOnly;
+    safeSetItem('gpt_promptFavOnly', state.promptFavOnly ? '1' : '0');
+    renderCategories();
+    renderPrompts();
+  };
+  c.appendChild(favBtn);
 }
 
 function setPromptCat(key) {
@@ -7338,6 +7352,10 @@ function renderPrompts() {
   const view = state.promptLibView;
   const all = view === 'preset' ? getAllPresets() : getAllPrompts();
   let filtered = state.promptCat === 'all' ? all : all.filter(p => p.category === state.promptCat);
+  if (state.promptFavOnly) {
+    const favSet = new Set(state.favPrompts || []);
+    filtered = filtered.filter(function (p) { return favSet.has(p.id); });
+  }
   const q = String(state.promptSearch || '').trim().toLowerCase();
   if (q) {
     filtered = filtered.filter(function (p) {
@@ -7632,6 +7650,19 @@ function batchFavPrompts() {
   showToast('已收藏 ' + state.selectedIds.length + ' 条');
 }
 
+// 批量取消收藏选中(与 batchFavPrompts 对称; 原来只能一条条点星)
+function batchUnfavPrompts() {
+  if (state.selectedIds.length === 0) { showToast('请先勾选焚决', 'error'); return; }
+  const sel = new Set(state.selectedIds);
+  const before = state.favPrompts.length;
+  state.favPrompts = state.favPrompts.filter(function (id) { return !sel.has(id); });
+  const removed = before - state.favPrompts.length;
+  safeSetItem('gpt_favPrompts', JSON.stringify(state.favPrompts));
+  renderPrompts();
+  renderManageBar();
+  showToast(removed > 0 ? ('已取消收藏 ' + removed + ' 条') : '选中的焚决本来就没收藏', removed > 0 ? 'ok' : 'warn');
+}
+
 // 渲染管理工具条 (焚决页工具栏下方)
 function renderManageBar() {
   let bar = document.getElementById('promptManageBar');
@@ -7644,6 +7675,7 @@ function renderManageBar() {
       <button class="btn-sm" onclick="selectAllPrompts()">全选</button>
       <span class="pm-count" id="pmCount">已选 0</span>
       <button class="btn-sm" onclick="batchFavPrompts()">收藏</button>
+      <button class="btn-sm" onclick="batchUnfavPrompts()">取消收藏</button>
       <button class="btn-sm" style="color:var(--error)" onclick="batchDeletePrompts()">删除</button>
       <button class="btn-sm" onclick="toggleManageMode()">退出</button>`;
     const list = document.getElementById('promptList');
