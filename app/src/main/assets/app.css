@@ -1101,3 +1101,13 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 .prompt-item .prompt-use::after, .prompt-item .prompt-get::after {
   content: ''; position: absolute; left: 0; right: 0; top: -9px; bottom: -9px;
 }
+
+/* 老记录可能没有 prompt 字段: 空白行会被当成渲染 bug */
+.history-item .hi-prompt.empty { color: var(--fg-muted); font-style: italic; }
+
+/* "图已丢失"占位上的移除入口 */
+/* 占位容器是横向 flex, 加按钮后会并排 → 让有按钮时改纵向 */
+.history-item .hi-media .img-lost { flex-direction: column; gap: 2px; }
+.history-item .img-lost-clean { display: block; margin: 0; padding: 2px 8px;
+  font-size: 11px; color: var(--accent); background: transparent; border: none; cursor: pointer;
+  text-decoration: underline; }

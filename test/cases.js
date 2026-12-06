@@ -1504,6 +1504,71 @@ const backPressStaircase = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 51. 空提示词的记录: 填入不清空用户输入, 卡片有占位, 复制给提示 ----------
+const emptyPromptHistory = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 1, id: 'e1', prompt: '', savedPath: base + 'a.png', format: 'png', mime: 'image/png' },
+      { timestamp: 2, id: 'e2', savedPath: base + 'b.png', format: 'png', mime: 'image/png' }
+    ]));
+    switchTab('history');
+    await sleep(400);
+    var cardTexts = Array.prototype.slice.call(document.querySelectorAll('.hi-prompt'))
+      .map(function (e) { return e.textContent; });
+    // 用户正在写提示词, 然后点空记录"填入" → 不能清空
+    var p = document.getElementById('promptInput');
+    p.value = '用户正在写的内容';
+    await reuseHistoryItem('e1');
+    var kept = p.value;
+    // 预览里的"复制提示词"对空记录应提示, 而不是假装复制成功
+    var toasts = [];
+    window.showToast = function (m) { toasts.push(m); };
+    state.previewItem = { prompt: '', timestamp: 1, mime: 'image/png' };
+    copyPromptFromPreview();
+    await sleep(100);
+    return JSON.stringify({ cardTexts: cardTexts, kept: kept, toasts: toasts });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.cardTexts.join('|'), '(无提示词)|(无提示词)', '空提示词的卡片应有占位文案, 实际 ' + JSON.stringify(x.cardTexts));
+  assert.equal(x.kept, '用户正在写的内容', '填入空提示词记录不应清空用户输入');
+  assert.ok(x.toasts.some(function (m) { return /没有提示词/.test(m); }),
+    '空提示词时复制应给出提示, 实际 ' + JSON.stringify(x.toasts));
+  page.assertNoPageErrors();
+};
+
+
+// ---------- 52. 图已丢失时提供直接的"移除这条"入口 ----------
+const lostImageHasRemove = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 1, id: 'lost1', prompt: 'p', savedPath: '/nope/missing.png', format: 'png', mime: 'image/png' }
+    ]));
+    switchTab('history');
+    await sleep(1200);
+    var card = document.querySelector('.history-item');
+    var btn = card ? card.querySelector('.img-lost-clean') : null;
+    var lost = card ? card.classList.contains('is-lost') : false;
+    return JSON.stringify({
+      isLost: lost,
+      hasBtn: !!btn,
+      btnText: btn ? btn.textContent : null,
+      cardH: card ? Math.round(card.getBoundingClientRect().height) : null
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.isLost, true, '读不到图时应标记为丢失状态');
+  assert.equal(x.hasBtn, true, '应有"移除这条"入口');
+  assert.equal(x.btnText, '移除这条', '按钮文案应为"移除这条"');
+  assert.ok(x.cardH < 220, '丢失的卡片应变矮(不再占一个正方形), 实际 ' + x.cardH);
+  page.assertNoPageErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2865,6 +2930,8 @@ const CASES = [
   ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
   ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
+  ['图丢失有移除入口', lostImageHasRemove],
+  ['空提示词记录的三处处理', emptyPromptHistory],
   ['返回键逐级回生成页', backPressStaircase],
   ['返回键先关面板', backClosesPicker],
   ['URL 预览跟随三种 API 形态', urlPreviewAllModes],

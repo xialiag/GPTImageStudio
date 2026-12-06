@@ -5651,7 +5651,7 @@ function loadHistory() {
       </div>
       <div class="hi-info">
         <div class="hi-prompt-row">
-          <div class="hi-prompt" title="${escapeHtml(item.prompt)}">${escapeHtml(item.prompt)}</div>
+          <div class="hi-prompt${item.prompt ? '' : ' empty'}" title="${escapeHtml(item.prompt || '')}">${item.prompt ? escapeHtml(item.prompt) : '(无提示词)'}</div>
           <span class="hi-time">${escapeHtml(fmtCardTime(item.timestamp))}</span>
         </div>
         <div class="hi-actions">
@@ -5840,6 +5840,16 @@ function _histPump() {
           const ph = document.createElement('div');
           ph.className = 'img-lost';
           ph.textContent = '图已丢失';
+          // 给一个直接的清理入口: 否则用户要自己找到这张卡片再点删除
+          const clean = document.createElement('button');
+          clean.className = 'img-lost-clean';
+          clean.textContent = '移除这条';
+          clean.onclick = function (e) {
+            e.stopPropagation();
+            const key = job.el.getAttribute('data-id') || job.el.getAttribute('data-ts');
+            if (key) confirmDeleteHistory(key);
+          };
+          ph.appendChild(clean);
           host.appendChild(ph);
         }
       }
@@ -6239,11 +6249,14 @@ function toggleFavHistory(ts) {
 async function reuseHistoryItem(key) {
   const item = findHistoryByKey(key);
   if (!item) { showToast('未找到该历史记录', 'error'); return; }
-  // 提示词
+  // 提示词: 记录里没有提示词(老数据/纯图生图)时不要清空用户正在写的内容 ——
+  // 原来无条件赋空串, 用户点"填入"反而丢掉自己刚写的提示词。
   const promptInput = document.getElementById('promptInput');
-  if (promptInput) promptInput.value = item.prompt || '';
-  const charCount = document.getElementById('charCount');
-  if (charCount) charCount.textContent = (item.prompt || '').length;
+  if (promptInput && item.prompt) {
+    promptInput.value = item.prompt;
+    const charCount = document.getElementById('charCount');
+    if (charCount) charCount.textContent = item.prompt.length;
+  }
   // 参数
   if (item.size) state.size = item.size;
   if (item.quality) state.quality = item.quality;
@@ -6490,6 +6503,8 @@ function copyImageFromPreview() {
 function copyPromptFromPreview() {
   if (!state.previewItem) return;
   const text = state.previewItem.revisedPrompt || state.previewItem.prompt;
+  // 空提示词时原来会"复制成功"地复制一个空串, 用户以为拿到了内容
+  if (!text || !String(text).trim()) { showToast('这条记录没有提示词', 'warn'); return; }
   copyText(text).then(function(ok) {
     showToast(ok ? '提示词已复制' : '复制失败', ok ? 'ok' : 'error');
   });
