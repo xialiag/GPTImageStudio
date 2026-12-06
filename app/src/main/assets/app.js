@@ -7158,7 +7158,9 @@ function renderPrompts() {
   // 代际标记: 每次重渲染(切分类/搜索/收藏)都会新建 observer, 旧哨兵若在重渲染后才交叉,
   // 会把上一批的过期条目 append 进新列表 —— 表现为条目重复、切分类后混入别的分类。
   const gen = ++_promptRenderGen;
-  const PAGE = 120;
+  // 每批 30 条(原来 120): 每条约 10 个节点, 120 条 = 1200 节点一次性插入会让主线程
+  // 卡住几十秒(真机实测连 /eval 都超时)。30 条一批 + 让出事件循环, 首屏更快出现。
+  const PAGE = 30;
   let rendered = 0;
   const renderSlice = function () {
     const end = Math.min(rendered + PAGE, filtered.length);
@@ -7166,21 +7168,26 @@ function renderPrompts() {
       renderOnePrompt(filtered[i], view, list);
     }
     rendered = end;
+    // 还有剩余就停一下让浏览器渲染一帧, 再继续下一批(避免一次性长任务)
     if (rendered < filtered.length) {
-      const more = document.createElement('div');
-      more.className = 'prompt-more';
-      more.style.cssText = 'padding:14px;text-align:center;color:var(--fg-dim);font-size:12px;';
-      more.textContent = '向下滚动加载更多（' + rendered + '/' + filtered.length + '）';
-      list.appendChild(more);
-      const io = new IntersectionObserver(function (entries) {
-        if (!entries.some(function (e) { return e.isIntersecting; })) return;
-        io.disconnect();
-        more.remove();
-        if (gen !== _promptRenderGen || !list.isConnected) return;   // 已重渲染: 这批数据过期
+      const more = list.querySelector('.prompt-more');
+      if (!more) {
+        const el = document.createElement('div');
+        el.className = 'prompt-more';
+        el.style.cssText = 'padding:14px;text-align:center;color:var(--fg-dim);font-size:12px;';
+        el.textContent = '加载中（' + rendered + '/' + filtered.length + '）';
+        list.appendChild(el);
+      } else {
+        more.textContent = '加载中（' + rendered + '/' + filtered.length + '）';
+      }
+      setTimeout(function () {
+        if (gen !== _promptRenderGen || !list.isConnected) return;
         renderSlice();
-      });
-      io.observe(more);
+      }, 0);
+      return;
     }
+    const tail = list.querySelector('.prompt-more');
+    if (tail) tail.remove();   // 全部渲染完, 去掉"加载中"
     renderManageBar();
   };
   renderSlice();

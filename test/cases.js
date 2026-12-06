@@ -1430,6 +1430,49 @@ const refHistoryManageFlow = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 49. 焚决大批量渲染不能卡死主线程(分批 + 让出事件循环) ----------
+// 原来一次插 120 条(约 1200 节点)会让主线程卡几十秒: 真机上 /eval 都超时。
+const promptsRenderChunked = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var items = [];
+    for (var i = 0; i < 200; i++) {
+      items.push({ id: 'c' + i, name: '焚决' + i, prompt: '一段提示词内容 ' + i, category: 'reality', tags: ['测试'], builtin: false });
+    }
+    state.customPrompts = items;
+    state.promptLibView = 'mine';
+    state.promptCat = 'all';
+    switchTab('prompts');
+    // 记录渲染期间的"独占时长": 用 rAF 间隔衡量主线程是否被长时间占用
+    var gaps = [], last = performance.now();
+    var stop = false;
+    (function tick(){
+      var now = performance.now();
+      gaps.push(now - last); last = now;
+      if (!stop) requestAnimationFrame(tick);
+    })();
+    // 关键: 分批渲染必须"分多帧完成" —— 在渲染进行中采一次样, 应该看到中间态(不足 200)
+    await sleep(30);
+    var midCards = document.querySelectorAll('.prompt-item').length;
+    var hasLoadingHint = !!document.querySelector('.prompt-more');
+    await sleep(2500);
+    stop = true;
+    var cards = document.querySelectorAll('.prompt-item').length;
+    var maxGap = Math.max.apply(null, gaps.slice(1));
+    return JSON.stringify({ cards: cards, midCards: midCards, hasLoadingHint: hasLoadingHint, maxGap: Math.round(maxGap) });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.cards >= 200, '200 条应全部渲染完成, 实际 ' + x.cards);
+  // 一次性插入时 midCards 会直接等于 200(没有中间态) —— 这条才是真正区分"是否分批"的断言
+  assert.ok(x.midCards < 200, '渲染应是分批进行(30ms 时不应已渲染完 200 条), 实际 ' + x.midCards);
+  assert.ok(x.hasLoadingHint, '渲染未完成时应显示"加载中"提示');
+  assert.ok(x.maxGap < 600, '渲染单帧不应阻塞超过 600ms, 实际 ' + x.maxGap + 'ms');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2784,6 +2827,7 @@ const CASES = [
   ['画布: 撤销保留前一笔', canvasUndoKeepsMask],
   ['画布: 旋转后蒙版跟随', canvasRotateKeepsMaskAligned],
   ['画布: 导出失败保留画布', canvasExportFailureKeepsOpen],
+  ['焚决大批量渲染分帧', promptsRenderChunked],
   ['参考图历史管理与计数', refHistoryManageFlow],
   ['历史更多菜单与模型筛选', historyMoreMenuAndFilter],
   ['刷新历史不重建未变化卡片', historyIncrementalRefresh],
