@@ -234,6 +234,20 @@ function bridgeInvoke(method, ...args) {
     }
   });
 }
+/**
+ * 读本地图片文件为纯 base64(不带 data: 前缀)。
+ * 走 readSavedFileAsync(异步桥, 不阻塞 JS 线程), 返回的通常是 dataURL, 这里剥前缀。
+ * 用于历史导出内嵌图片 —— 原来的导出只写 savedPath, 换机后全变空壳。
+ */
+async function readImageB64(path) {
+  if (!path || !hasNativeBridge()) return null;
+  let raw = await bridgeInvoke('readSavedFileAsync', path);
+  if (!raw || typeof raw !== 'string') return null;
+  const ci = raw.indexOf(',');
+  if (raw.indexOf('data:') === 0 && ci > 0) raw = raw.slice(ci + 1);
+  return raw;
+}
+
 // ===== 读图缓存: path -> dataURL (避免历史/参考图历史每次切页全量重读大图) =====
 // 必须有上限: 一张 3MB 的 PNG 转 dataURL 约 4MB 字符串, 缓存全部 116 张 = 460MB+
 // JS 堆, 触发 OOM 杀进程(表现为闪退/切页长时间卡死)。按总字节数 LRU 淘汰。
@@ -365,8 +379,17 @@ function parseRespJSON(resp, label) {
   try {
     return JSON.parse(resp.body);
   } catch (e) {
-    const snippet = String(resp && resp.body || '').slice(0, 160).replace(/\s+/g, ' ').trim();
-    throw new Error((label ? label + ': ' : '') + '返回的不是 JSON (HTTP ' + (resp && resp.status) + ')' +
+    const raw = String(resp && resp.body || '');
+    const status = resp && resp.status;
+    // 返回 HTML 页(常见于 404 打到了错的路径/网关错误页): 把整段 <!DOCTYPE html>...
+    // 拼进错误消息毫无意义 —— 用户看到的是一屏标签, 真正有用的"HTTP 404"被淹没。
+    if (/^\s*<(!doctype|html|head|body)/i.test(raw)) {
+      throw new Error((label ? label + ': ' : '') + '接口返回的是网页而不是接口数据（HTTP ' + status + '）'
+        + '，通常是 Base URL 或「API 形态」填错了：请到设置页确认地址末尾是 /v1 这类 API 根路径，'
+        + '并检查「实际请求」那一行指向的端点是否正确');
+    }
+    const snippet = raw.slice(0, 160).replace(/\s+/g, ' ').trim();
+    throw new Error((label ? label + ': ' : '') + '返回的不是 JSON (HTTP ' + status + ')' +
       (snippet ? ' — ' + snippet : ''));
   }
 }
@@ -2661,16 +2684,75 @@ function restoreHistoryMode() {
 }
 
 // ===== 历史导入/导出 =====
-function exportHistory() {
+/**
+ * 导出历史。
+ * 原来只导元数据(prompt/params/savedPath), 换机/重装后 savedPath 指向旧设备路径,
+ * 导入回来全是"图已丢失"的空壳卡片 —— 用户以为备份过其实是空的。
+ * 现在把每张图的字节读成 base64 内嵌进 JSON(带图备份), 导入时落盘还原。
+ * 图多时文件会较大, 所以边读边计数, 读失败的单条用 savedPath 保留原样(降级, 不阻断)。
+ */
+async function exportHistory() {
+  const history = getHistory();
+  const name = 'GPTImage_history_' + Date.now() + '.json';
+  // 120 张 × 3MB 原图 → base64 后约 500MB 字符串, WebView 里会卡死甚至 OOM。
+  // 明确告知并给出可取消的判断依据; 用户可先筛选后再导。
+  if (history.length > 120) {
+    showToast('记录过多(' + history.length + ' 条), 带图导出可能很慢。建议先删除不需要的记录再导出', 'warn');
+  }
+  showToast('正在打包 ' + history.length + ' 条记录(含图片)…', 'ok');
+  let withImage = 0;
+  const packed = [];
+  for (let i = 0; i < history.length; i++) {
+    const h = history[i];
+    const copy = Object.assign({}, h);
+    // 单条不要带 showcase 之类的大冗余; b64 只在读成功时写
+    delete copy._b64;
+    if (h.savedPath && hasNativeBridge()) {
+      try {
+        const b64 = await readImageB64(h.savedPath);
+        if (b64 && b64.length > 100) {
+          copy.b64 = b64;
+          copy.mime = h.mime || ('image/' + (h.format || state.format));
+          withImage++;
+        }
+      } catch (e) {
+        // 单个图读失败不影响整体导出
+      }
+    }
+    packed.push(copy);
+  }
+  const json = JSON.stringify(packed, null, 2);
+  const meta = { exportedAt: Date.now(), count: packed.length, withImage: withImage };
+  try { jsLog('I', 'Export', '历史导出 ' + meta.count + ' 条, 含图 ' + meta.withImage + ' 条, ' + Math.round(json.length / 1024) + 'KB'); } catch (e) {}
+  const doSave = function (payload, fname) {
+    if (hasNativeBridge() && NativeBridge.exportTextFile) {
+      let path = '';
+      try { path = NativeBridge.exportTextFile(fname, payload, 'application/json') || ''; } catch (e) {}
+      showToast(path ? ('已导出 ' + meta.withImage + '/' + meta.count + ' 条含图 → ' + path) : '导出失败',
+        path ? 'ok' : 'error');
+      return true;
+    }
+    return false;
+  };
+  if (doSave(json, name)) return;
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  URL.revokeObjectURL(url);
+  showToast('历史已导出(含 ' + meta.withImage + ' 张图)', 'ok');
+  return;
+}
+
+/** 旧的同步导出(仅元数据), 保留供“快速导出清单”使用 */
+function exportHistoryMetaOnly() {
   const history = getHistory();
   const json = JSON.stringify(history, null, 2);
-  const name = 'GPTImage_history_' + Date.now() + '.json';
-  // WebView 里 <a download>+blob 在 file:// 下不会真正落盘(未实现 setDownloadListener),
-  // 必须走原生写文件, 否则用户看到"已导出"但文件根本不存在
+  const name = 'GPTImage_history_meta_' + Date.now() + '.json';
   if (hasNativeBridge() && NativeBridge.exportTextFile) {
     let path = '';
     try { path = NativeBridge.exportTextFile(name, json, 'application/json') || ''; } catch (e) {}
-    showToast(path ? '已导出到 ' + path : '导出失败', path ? 'ok' : 'error');
+    showToast(path ? '已导出清单到 ' + path : '导出失败', path ? 'ok' : 'error');
     return;
   }
   // 浏览器环境: 原方案
@@ -2692,10 +2774,34 @@ function importHistory() {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (ev) => {
+    reader.onload = async (ev) => {
       try {
         const data = JSON.parse(ev.target.result);
         if (!Array.isArray(data)) throw new Error('格式错误');
+        // 带图备份: 每条若内嵌了 b64, 先落盘成本机文件再把 savedPath 换成新路径。
+        // 否则换机导入后 savedPath 指向旧设备, 卡片全显示"图已丢失"。
+        let restored = 0;
+        let b64Count = 0;
+        for (let i = 0; i < data.length; i++) {
+          const h = data[i];
+          if (!h || typeof h !== 'object') continue;
+          const b64 = h.b64;
+          delete h.b64;   // 不要把 base64 存进 localStorage(几百 MB 直接爆配额)
+          if (!b64 || typeof b64 !== 'string' || b64.length < 100) continue;
+          b64Count++;
+          try {
+            const fname = 'imported_' + (h.timestamp || Date.now()) + '_' + i + '.png';
+            const newPath = await bridgeInvoke('saveToPrivateDirAsync', b64, fname);
+            if (newPath && typeof newPath === 'string' && newPath.length > 4) {
+              // 新路径是 string; 桥可能返回 JSON 包装
+              h.savedPath = newPath;
+              h.mime = h.mime || 'image/png';
+              restored++;
+            }
+          } catch (e) {
+            try { jsLog('W', 'Import', '第 ' + i + ' 条图片落盘失败: ' + (e && e.message)); } catch (_) {}
+          }
+        }
         const existing = getHistory();
         // 去重键: 有 id 用 id, 否则用 timestamp(老数据)。
         // 只用 timestamp 会把"同一毫秒生成的几张图"误判成重复, 导入时直接丢掉。
@@ -2722,7 +2828,8 @@ function importHistory() {
         const added = trimmed.filter(h => !beforeTs.has(keyOf(h))).length;
         const overflow = deduped.length > 120;
         loadHistory();
-        showToast('已导入 ' + added + ' 条记录' + (overflow ? '（超出上限部分已丢弃）' : ''));
+        const imgNote = b64Count > 0 ? ('，其中 ' + restored + '/' + b64Count + ' 张图已还原') : '';
+        showToast('已导入 ' + added + ' 条记录' + imgNote + (overflow ? '（超出上限部分已丢弃）' : ''));
       } catch (err) {
         showToast('导入失败: ' + formatErr(err), 'error');
       }
@@ -3155,14 +3262,17 @@ async function saveRefToHistoryAndDisk(b64, name, mime) {
       rh.splice(dup, 1);
     }
     rh.unshift({ savedPath: saved, name: name || '参考图', mime: mime || 'image/png', ts: Date.now(), hash: hash });
-    // 参考图历史上限(默认 60 张): 超出删除最旧的文件, 避免无限堆积占空间
+    // 参考图历史上限(默认 60 张)。页面文案写的是"不自动删除", 所以超限时只把最旧的
+    // 记录移出列表, **不删磁盘文件** —— 原实现会 deleteSavedFile, 用户上传第 61 张时
+    // 最早那张连图一起消失, 与页面上"不自动删除"的承诺直接矛盾。
     const MAX_REF_HIST = 60;
+    let overflowN = 0;
     while (rh.length > MAX_REF_HIST) {
-      const drop = rh.pop();
-      if (drop && drop.savedPath && NativeBridge.deleteSavedFile) {
-        try { NativeBridge.deleteSavedFile(drop.savedPath); } catch (e) {}
-        invalidateFileCache(drop.savedPath);
-      }
+      rh.pop();
+      overflowN++;
+    }
+    if (overflowN > 0) {
+      showToast('参考图历史已达上限 60 条，最早 ' + overflowN + ' 条已移出列表（原图仍保留在保存目录）', 'warn');
     }
     safeSetItem('gpt_refHistory', JSON.stringify(rh));
   }).catch(function (e) {
@@ -3874,16 +3984,23 @@ async function generate() {
     showToast(`生成完成 · ${result.length} ${state.taskType === 'video' ? '段视频' : '张图片'}`);
     // 把用户实际用过的提示词记入「历史提示词」(原来只有"使用焚决"时才记, 手输的从不进历史)
     if (result.length > 0) savePromptHistory(prompt);
+    clearGenError();
     // 生成后刷新历史页(数据已落盘, 切回历史即见新图, 读图走缓存)
     loadHistory();
   } catch (e) {
     if (formatErr(e).includes('cancel')) {
       showToast('已取消', 'warn');
       updateTaskStatus('已取消', 'idle');
+      clearGenError();
     } else {
-      showToast('生成失败: ' + formatErr(e), 'error');
+      const _errMsg = formatErr(e);
+      // toast 是单行(textContent), 换行会被折叠; 只放第一行摘要, 带"下一步"的全文留给错误条
+      showToast('生成失败: ' + String(_errMsg).split('\n')[0], 'error');
       console.error('Generate error:', e);
-      updateTaskStatus('生成失败: ' + formatErr(e), 'error');
+      updateTaskStatus('生成失败: ' + _errMsg, 'error');
+      // toast 最长 6s 就消失, 而错误里往往带"下一步该做什么"(actionableHintOf)。
+      // 在生成页也留一条常驻错误条, 用户读完能直接重试, 不必去历史页找。
+      showGenError(_errMsg);
       // 本次一张都没成功 → 恢复上一轮的结果区(否则用户看到"生成失败", 之前的结果也不见了)
       if (_resultImages.length === 0 && _prevGridHtml) {
         const rg = document.getElementById('resultGrid');
@@ -4814,6 +4931,42 @@ function b64ToBlob(b64, type) {
   return new Blob([ab], { type: type || 'image/png' });
 }
 
+/** 生成页的常驻错误条: toast 会消失, 这条一直留着直到下次生成 */
+function showGenError(msg) {
+  let bar = document.getElementById('genErrorBar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'genErrorBar';
+    bar.className = 'gen-error-bar';
+    const txt = document.createElement('div');
+    txt.className = 'ge-text';
+    const btns = document.createElement('div');
+    btns.className = 'ge-btns';
+    const retry = document.createElement('button');
+    retry.className = 'btn-sm btn-accent';
+    retry.textContent = '重试';
+    retry.onclick = function () { clearGenError(); generate(); };
+    const close = document.createElement('button');
+    close.className = 'btn-sm';
+    close.textContent = '关闭';
+    close.onclick = clearGenError;
+    btns.appendChild(retry);
+    btns.appendChild(close);
+    bar.appendChild(txt);
+    bar.appendChild(btns);
+    const area = document.getElementById('resultArea');
+    if (area && area.parentNode) area.parentNode.insertBefore(bar, area);
+    else document.querySelector('#page-generate .page-scroll').appendChild(bar);
+  }
+  bar.querySelector('.ge-text').textContent = msg;
+  bar.style.display = 'block';
+}
+
+function clearGenError() {
+  const bar = document.getElementById('genErrorBar');
+  if (bar) bar.style.display = 'none';
+}
+
 function updateStatus(text) {
   document.getElementById('genStatusText').textContent = text;
   updateTaskStatus(text, 'running');
@@ -5475,7 +5628,15 @@ async function saveToHistory(item) {
   _historyWriteQueue = _historyWriteQueue.then(function () {
     const history = getHistory();
     history.unshift(item);
-    if (history.length > 120) history.length = 120;
+    // 原来超过 120 条直接 history.length = 120 静默截断: 用户当成图库用, 第 121 张起
+    // 最早的记录无声消失, 而对应落盘文件还留在私有目录里变成孤儿。
+    // 改成"超出时明确告知 + 保留文件", 用户至少知道发生了什么、能去相册或目录里找。
+    if (history.length > 120) {
+      const dropped = history.splice(120);
+      const kept = dropped.filter(function (h) { return h && h.savedPath; }).length;
+      showToast('历史已达上限 120 条，最早 ' + dropped.length + ' 条已移出列表'
+        + (kept ? '（其中 ' + kept + ' 张原图仍保留在保存目录）' : ''), 'warn');
+    }
     // safeSetItem 返回 false 表示配额不足 → 优先丢最旧的带内联 b64 的记录, 保住新记录
     if (!safeSetItem('gpt_history', JSON.stringify(history))) {
       const pruned = history.filter(h => h.savedPath || !h.b64);
@@ -5562,10 +5723,18 @@ function loadHistory() {
   if (state.historyModeFilter === 'gen') filtered = filtered.filter(h => !h.isEdit && h.kind !== 'video');
   else if (state.historyModeFilter === 'edit') filtered = filtered.filter(h => h.isEdit && h.kind !== 'video');
   else if (state.historyModeFilter === 'video') filtered = filtered.filter(h => h.kind === 'video');
+  // 收藏筛选: 之前收藏了却没有任何入口能筛出来(只能从头翻), 收藏这个动作等于白做
+  else if (state.historyModeFilter === 'fav') {
+    // 与 toggleFavHistory 用同一个键函数, 否则收藏了却筛不出来(两边各算各的键)
+    const favSet = new Set((state.favHistory || []).map(String));
+    filtered = filtered.filter(h => favSet.has(String(historyKey(h))));
+  }
 
   // 计数按实际内容类型给, 不要一律说"张图片"
   if (state.historyModeFilter === 'video') {
     count.textContent = filtered.length + ' 段视频';
+  } else if (state.historyModeFilter === 'fav') {
+    count.textContent = filtered.length + ' 条收藏';
   } else {
     const vidCount = filtered.filter(h => h.kind === 'video').length;
     const imgCount = filtered.length - vidCount;
@@ -6722,6 +6891,10 @@ function showToast(msg, type = 'ok', action) {
   if (!el) return;   // DOM 未就绪(极早期调用)时不要抛错
   el.textContent = msg;
   el.className = 'toast ' + type;
+  // 单行短消息居中(对称好看); 多行长错误左对齐(可读)
+  if (String(msg || '').length <= 24 && String(msg || '').indexOf('\n') < 0) {
+    el.classList.add('toast-brief');
+  }
   el.classList.remove('hidden');
   clearTimeout(el._timer);
   // 长消息给更长的停留时间(错误详情动辄两三行, 2.5s 读不完)

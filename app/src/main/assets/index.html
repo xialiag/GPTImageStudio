@@ -331,6 +331,7 @@
               <button class="history-filter-btn" data-mode="gen" onclick="setHistoryMode('gen')">生成</button>
               <button class="history-filter-btn" data-mode="edit" onclick="setHistoryMode('edit')">编辑</button>
               <button class="history-filter-btn" data-mode="video" onclick="setHistoryMode('video')">视频</button>
+              <button class="history-filter-btn" data-mode="fav" onclick="setHistoryMode('fav')">收藏</button>
             </div>
             <div class="history-actions">
               <button class="icon-btn-sm" onclick="exportHistory()" title="导出" aria-label="导出">
@@ -375,7 +376,7 @@
             <button class="btn-sm" onclick="switchTab('history')">返回</button>
           </div>
         </div>
-        <span class="input-hint">上传过的参考图记录于此，不自动删除；可作「完善提示词 / 原图对比」的原图</span>
+        <span class="input-hint">上传过的参考图会记录在这里，可作「完善提示词 / 原图对比」的原图；最多保留 60 条，超出时最早的移出列表（原图不会被删）</span>
         <div class="ref-history-grid" id="refHistoryGrid"></div>
         <div class="ref-hist-bar hidden" id="refHistBar">
           <button class="btn-sm" onclick="toggleSelectAllRefHist()" id="refHistSelAll">全选</button>
@@ -520,7 +521,7 @@
           </div>
           <div class="setting-card">
             <button class="btn-sm" onclick="openLogPage()" style="width:100%;justify-content:center">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="14" height="14"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="13" height="13"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
               查看调试日志
             </button>
           </div>

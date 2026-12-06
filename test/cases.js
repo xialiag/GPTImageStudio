@@ -2661,7 +2661,7 @@ const customSizeFlow = async (page) => {
 // ---------- 导出历史: 走原生写文件并回传路径 ----------
 const historyExportImport = async (page) => {
   await page.goto('/index.html');
-  const r = await page.eval(`(function(){
+  const r = await page.eval(`(async function(){
     localStorage.setItem('gpt_history', JSON.stringify([
       { timestamp: 1, prompt: '导出A', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' }
     ]));
@@ -2672,10 +2672,16 @@ const historyExportImport = async (page) => {
       calls.push({ name: name, len: content.length, mime: mime });
       return '/sdcard/Download/' + name;
     };
-    exportHistory();
+    // 带图导出会逐条读图(异步桥); 给个桩, 否则 bridgeInvoke 会等到 60s 超时
+    window.NativeBridge.readSavedFileAsync = function(requestId, path){
+      setTimeout(function(){
+        if (window._nativeBridge && window._nativeBridge.onResult) {
+          window._nativeBridge.onResult(requestId, JSON.stringify({ result: 'data:image/png;base64,QUJDRA==' }));
+        }
+      }, 0);
+    };
+    await exportHistory();
     var c = calls[0] || {};
-    var parsed = null;
-    try { parsed = JSON.parse(c.all || '[]'); } catch (e) {}
     return JSON.stringify({
       called: calls.length,
       nameOk: String(c.name || '').indexOf('GPTImage_history_') === 0 && String(c.name || '').slice(-5) === '.json',
