@@ -1626,6 +1626,57 @@ const historyExportImportRoundTrip = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 54. 焚决管理态: 全选/反选/批量收藏/批量删除 ----------
+const promptsManageFlow = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var items = [];
+    for (var i = 0; i < 5; i++) {
+      items.push({ id: 'm' + i, name: '焚决' + i, prompt: '内容' + i, category: 'reality', tags: [], builtin: false });
+    }
+    state.customPrompts = items;
+    state.promptLibView = 'mine';
+    state.promptCat = 'all';
+    state.manageMode = false;
+    state.selectedIds = [];
+    state.favPrompts = [];
+    switchTab('prompts');
+    await sleep(400);
+    toggleManageMode();
+    await sleep(150);
+    var barShown = (document.getElementById('promptManageBar') || {}).style.display;
+    var checks = document.querySelectorAll('.prompt-check').length;
+    selectAllPrompts();
+    var allSel = state.selectedIds.length;
+    toggleSelectPrompt('m0');
+    var afterToggle = state.selectedIds.length;
+    batchFavPrompts();
+    var favs = state.favPrompts.length;
+    // 批量删除当前选中的 4 条(走确认对话框)
+    batchDeletePrompts();
+    await sleep(200);
+    var dlg = document.getElementById('dialog');
+    var dlgShown = dlg && !dlg.classList.contains('hidden');
+    dialogOk();                       // 点"确定"
+    await sleep(400);
+    var left = state.customPrompts.length;
+    return JSON.stringify({ barShown: barShown, checks: checks, allSel: allSel,
+                            afterToggle: afterToggle, favs: favs, dlgShown: dlgShown, left: left });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.barShown, 'flex', '管理条应显示');
+  assert.equal(x.checks, 5, '每条应有勾选框');
+  assert.equal(x.allSel, 5, '全选后应选中 5 条');
+  assert.equal(x.afterToggle, 4, '取消一条后应剩 4 条');
+  assert.equal(x.favs, 4, '批量收藏应收藏 4 条');
+  assert.equal(x.dlgShown, true, '批量删除应先弹确认框');
+  assert.equal(x.left, 1, '批量删除 4 条后应剩 1 条, 实际 ' + x.left);
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2987,6 +3038,7 @@ const CASES = [
   ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
   ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
+  ['焚决管理态批量操作', promptsManageFlow],
   ['历史导出导入往返不丢字段', historyExportImportRoundTrip],
   ['图丢失有移除入口', lostImageHasRemove],
   ['空提示词记录的三处处理', emptyPromptHistory],
