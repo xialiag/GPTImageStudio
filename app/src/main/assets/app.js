@@ -2646,6 +2646,7 @@ function renderHistoryModelFilter(history) {
   if (models.length <= 1) {
     // 只有一个模型时筛选没意义; 顺手把残留的筛选值清掉, 免得看起来"少了记录"
     if (state.historyModelFilter) state.historyModelFilter = '';
+    syncFilterOverflow();   // 没有模型 chip 时也要更新(可能不再溢出)
     return;
   }
   if (state.historyModelFilter && models.indexOf(state.historyModelFilter) < 0) state.historyModelFilter = '';
@@ -2660,6 +2661,23 @@ function renderHistoryModelFilter(history) {
   mk('模型: 全部', '');
   // 直接用完整模型名(它们本来就很短); modelShortName 需要家族对象, 这里没有
   models.slice(0, 6).forEach(function (m) { mk(m, m); });
+  syncFilterOverflow();
+}
+
+/**
+ * 筛选组是否横向溢出: 溢出时给右侧加渐隐, 提示还能右滑。
+ * 必须延后到布局完成再量 —— chip 刚 append 时 scrollWidth 还是旧值,
+ * 立即测会得到"不溢出", 渐隐永远不出现。
+ */
+function syncFilterOverflow() {
+  const tb = document.querySelector('.history-toolbar');
+  const g = document.getElementById('historyFilterGroup');
+  if (!tb || !g) return;
+  const apply = function () {
+    tb.classList.toggle('is-overflowing', g.scrollWidth - g.clientWidth > 4);
+  };
+  apply();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(apply);
 }
 
 function setHistoryModel(m) {
@@ -4985,8 +5003,14 @@ function updateTaskStatus(text, type) {
   card.classList.toggle('is-multiline', type === 'error');
   if (type === 'idle') {
     badge.textContent = '空闲'; badge.className = 'task-status-badge idle';
-    body.textContent = '暂无进行中的任务'; return;
+    body.textContent = '暂无进行中的任务';
+    // 空闲态把整卡隐藏: 原来常驻一条 68px 的"暂无进行中的任务", 历史页首屏被白白吃掉
+    // 一截, 用户第一眼看到的是"没事发生"而不是自己的作品。
+    card.classList.add('hidden');
+    return;
   }
+  // 一有任务/失败/取消, 卡片重新出现
+  card.classList.remove('hidden');
   if (type === 'error') {
     badge.textContent = '失败'; badge.className = 'task-status-badge error';
     // 失败时给重试入口: toast 几秒就消失, 长错误详情读不完也无从操作
@@ -5799,9 +5823,9 @@ function loadHistory() {
 
     const favKey = historyKey(item);
     const isFav = state.favHistory.includes(favKey);
-    const favIcon = isFav
-      ? '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>'
-      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+    // 「更多」按钮原来用星形图标(favIcon): 看上去就是"收藏"按钮, 点下去却弹菜单,
+    // 用户以为在取消收藏。改成⋯, 收藏态只用颜色(faved 类)表达。
+    const moreIcon = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 
     const div = document.createElement('div');
     // 内容签名: 决定能否复用旧节点(提示词/收藏/类型/时间任一变化都要重建)
@@ -5820,7 +5844,7 @@ function loadHistory() {
       <div class="hi-media">
         ${isVideo ? '<video src="' + mediaSrc + '" controls playsinline preload="metadata"></video>' : '<img' + (mediaSrc ? ' src="' + mediaSrc + '"' : '') + ' alt="" loading="lazy">'}
         <span class="hi-badge ${item.isEdit ? 'edit' : (isVideo ? 'video' : 'gen')}">${isVideo ? '视频' : (item.isEdit ? '图生图' : '文生图')}</span>
-        <button class="hi-more ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();openHistoryActions(${JSON.stringify(favKey)})" title="更多">${favIcon}</button>
+        <button class="hi-more ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();openHistoryActions(${JSON.stringify(favKey)})" title="${isFav ? '更多（已收藏）' : '更多'}">${moreIcon}</button>
       </div>
       <div class="hi-info">
         <div class="hi-prompt-row">
@@ -7370,7 +7394,27 @@ function renderPrompts() {
   renderLibSwitch();
 
   if (filtered.length === 0) {
-    list.innerHTML = '<div class="prompt-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg><span>该分类暂无焚决</span></div>';
+    // 空态分三种(原来只有一句"该分类暂无焚决", 用户不知道该点哪):
+    //   库是空的 / 筛选条件太窄 / 只看收藏但没有收藏
+    const icon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>';
+    let hint = '该分类暂无焚决';
+    let action = '';
+    const libEmpty = all.length === 0;
+    if (state.promptFavOnly) {
+      hint = '还没有收藏任何焚决';
+      action = '点条目右上角的星标即可收藏';
+    } else if (q) {
+      hint = '没有匹配「' + state.promptSearch + '」的焚决';
+      action = '换个关键词, 或清空搜索';
+    } else if (state.promptCat !== 'all') {
+      hint = '「' + state.promptCat + '」分类下暂无焚决';
+      action = '切到「全部」看看';
+    } else if (libEmpty) {
+      hint = view === 'preset' ? '预设库加载失败, 请重试' : '你的库还是空的';
+      action = view === 'preset' ? '切到「我的库」可导入自建焚决' : '在「预设库」里挑一条, 点「获取」加进来';
+    }
+    list.innerHTML = '<div class="prompt-empty">' + icon + '<span>' + escapeHtml(hint) + '</span>'
+      + (action ? '<span class="prompt-empty-action">' + escapeHtml(action) + '</span>' : '') + '</div>';
     renderManageBar();
     return;
   }

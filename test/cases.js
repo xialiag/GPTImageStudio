@@ -3061,6 +3061,73 @@ const undoDeleteLegacySameTs = async (page) => {
   page.assertNoPageErrors();
 };
 
+// ---------- 历史卡片「更多」按钮语义 ----------
+// 该按钮曾用星形图标: 看起来就是收藏按钮, 点下去却弹菜单, 用户以为在取消收藏。
+const historyMoreIsNotStar = async (page) => {
+  const r = await page.eval(`(function(){
+    switchTab('history');
+    var it = document.querySelector('#historyGrid .history-item');
+    if (!it) return JSON.stringify({skip:true});
+    var more = it.querySelector('.hi-more');
+    var svg = more ? more.querySelector('svg') : null;
+    return JSON.stringify({
+      hasMore: !!more,
+      // 星形图标特征是 <polygon>; ⋯ 用的是 <circle>
+      icons: svg ? Array.from(svg.querySelectorAll('polygon,circle')).map(function(n){return n.tagName.toLowerCase();}) : [],
+      faved: more ? more.classList.contains('faved') : null,
+      // 已收藏时 title 要说明状态, 否则用户看不出这张是否已收藏
+      title: more ? more.getAttribute('title') : ''
+    });
+  })()`);
+  const x = JSON.parse(r);
+  if (x.skip) return;
+  assert.ok(x.hasMore, '历史卡片应有「更多」按钮');
+  assert.ok(x.icons.indexOf('polygon') < 0, '「更多」按钮不能用星形图标(会被误认为收藏按钮)');
+  assert.ok(x.icons.indexOf('circle') >= 0, '「更多」按钮应是⋯三点图标');
+};
+
+// ---------- 焚决空态给出下一步 ----------
+const promptEmptyHasAction = async (page) => {
+  const r = await page.eval(`(function(){
+    switchTab('prompts');
+    state.promptFavOnly = true;
+    renderCategories(); renderPrompts();
+    var el = document.querySelector('.prompt-empty');
+    var txt = el ? el.innerText : '';
+    var hasAction = !!(el && el.querySelector('.prompt-empty-action'));
+    state.promptFavOnly = false;
+    renderCategories(); renderPrompts();
+    return JSON.stringify({ txt: txt.slice(0, 60), hasAction: hasAction });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.txt.indexOf('还没有收藏') >= 0, '只看收藏且无收藏时, 空态应说明原因');
+  assert.ok(x.hasAction, '空态应给出下一步提示(不能只说"暂无")');
+};
+
+// ---------- 筛选组溢出时给出可滚动提示 ----------
+// 历史页有 3+ 个模型时 chip 会超出可视宽度, 之前直接裁掉且无任何提示,
+// 用户看不到第 3 个之后的模型(等于选不了)。
+const historyFilterOverflowHint = async (page) => {
+  const r = await page.eval(`(async function(){
+    switchTab('history');
+    var tb = document.querySelector('.history-toolbar');
+    var g = document.getElementById('historyFilterGroup');
+    if (!tb || !g) return JSON.stringify({skip:true});
+    // 溢出标记在 requestAnimationFrame 里更新(布局完成后才准), 等两帧再断言
+    await new Promise(function(r){ requestAnimationFrame(function(){ requestAnimationFrame(r); }); });
+    return JSON.stringify({
+      overflowing: g.scrollWidth > g.clientWidth,
+      marked: tb.classList.contains('is-overflowing'),
+      scrollable: getComputedStyle(g).overflowX === 'auto'
+    });
+  })()`);
+  const x = JSON.parse(r);
+  if (x.skip) return;
+  assert.equal(x.scrollable, true, '筛选组必须可横向滚动, 否则模型 chip 点不到');
+  // 溢出时必须打标记(渐隐提示), 不溢出时不能误报
+  assert.equal(x.marked, x.overflowing, 'is-overflowing 标记要与真实溢出状态一致');
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['所有 tab 都能渲染', allTabsRender],
@@ -3234,6 +3301,20 @@ const CASES = [
     mock: buildMock({ handlers: { httpRequest: `reply(id, { status: 401, headers: {}, body: '{"error":{"message":"invalid api key"}}' });` } }),
   }],
   ['视觉模型列表已初始化', visionModelsInitialized],
+  ['历史卡片更多按钮不是星形', historyMoreIsNotStar, {
+    mock: buildMock({ history: [
+      { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
+    ] }),
+  }],
+  ['焚决空态给出下一步', promptEmptyHasAction],
+  ['筛选组溢出有提示', historyFilterOverflowHint, {
+    mock: buildMock({ history: [
+      { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
+      { timestamp: 2, prompt: 'b', model: 'flux-pro', savedPath: '/f/b.png', format: 'png', mime: 'image/png' },
+      { timestamp: 3, prompt: 'c', model: 'gemini-2.5-flash-image', savedPath: '/f/c.png', format: 'png', mime: 'image/png' },
+      { timestamp: 4, prompt: 'd', model: 'doubao-seedream-3-0-t2i', savedPath: '/f/d.png', format: 'png', mime: 'image/png' },
+    ] }),
+  }],
   ['历史按模型筛选', historyModelFilter, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
