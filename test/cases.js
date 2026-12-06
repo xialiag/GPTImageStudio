@@ -1473,6 +1473,37 @@ const promptsRenderChunked = async (page) => {
   page.assertNoConsoleErrors();
 };
 
+
+// ---------- 50. 返回键逐级: 子页先回生成页, 生成页才交给系统退出 ----------
+const backPressStaircase = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(async function(){
+    function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+    var out = [];
+    for (var i = 0; i < 3; i++) {
+      var tab = ['settings', 'prompts', 'history'][i];
+      switchTab(tab);
+      await sleep(150);
+      var handled = window.handleBackPress();
+      await sleep(150);
+      out.push({ from: tab, handled: handled, to: (document.querySelector('.tab-page.active') || {}).id });
+    }
+    // 生成页再按一次应交给系统(不必处理)
+    switchTab('generate');
+    await sleep(150);
+    var onGenerate = window.handleBackPress();
+    return JSON.stringify({ pages: out, onGenerate: onGenerate });
+  })()`);
+  const x = JSON.parse(r);
+  x.pages.forEach(function (p) {
+    assert.equal(p.handled, true, p.from + ' 的返回键应被消费');
+    assert.equal(p.to, 'page-generate', p.from + ' 应回到生成页, 实际 ' + p.to);
+  });
+  assert.equal(x.onGenerate, false, '生成页的返回键应交给系统退出');
+  page.assertNoPageErrors();
+  page.assertNoConsoleErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2834,6 +2865,7 @@ const CASES = [
   ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
   ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
+  ['返回键逐级回生成页', backPressStaircase],
   ['返回键先关面板', backClosesPicker],
   ['URL 预览跟随三种 API 形态', urlPreviewAllModes],
   ['选模型自动切 API 形态', apiModeAutoRoute],
