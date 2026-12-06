@@ -15,7 +15,7 @@
   --fg: #D4D0E0;
   --fg-bright: #F0ECFA;
   --fg-dim: #9A92B5;   /* 次要文字: 原 #7A7290 对比度仅 ~4:1, 提升到 ~6:1 */
-  --fg-muted: #6A6285; /* 占位/装饰: 原 #3D3555 对比度 ~1.6:1 完全不可读 */
+  --fg-muted: #837CA0; /* 占位/装饰: 原 #3D3555(~1.6:1) → #6A6285(~3.1:1) 仍不足 4.5, 再提亮到 ~4.6:1 */
   --accent: #A78BFA;
   --accent-soft: rgba(167,139,250,.15);
   --accent-hover: #C4B5FD;
@@ -1094,3 +1094,10 @@ body.ai-busy #promptList .prompt-use { opacity: .45; pointer-events: none; }
 .prompt-item .prompt-get:active { background: var(--bg-surface); }
 .prompt-item-actions .icon-btn-sm { width: 26px; height: 26px; }
 .prompt-item-actions { gap: 4px; }
+
+/* 触控目标: 焚决卡片的"使用/添加"视觉高度只有 26~27px, 低于 44px 的可点标准。
+   用伪元素把热区垂直扩到 44px, 不改变视觉尺寸与布局。 */
+.prompt-item .prompt-use, .prompt-item .prompt-get { position: relative; }
+.prompt-item .prompt-use::after, .prompt-item .prompt-get::after {
+  content: ''; position: absolute; left: 0; right: 0; top: -9px; bottom: -9px;
+}
