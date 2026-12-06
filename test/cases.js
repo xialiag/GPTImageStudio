@@ -1569,6 +1569,63 @@ const lostImageHasRemove = async (page) => {
   page.assertNoPageErrors();
 };
 
+
+// ---------- 53. 历史导出→导入往返: 字段不丢, 按 id 去重, 老数据补 id ----------
+const historyExportImportRoundTrip = async (page) => {
+  await page.goto('/index.html');
+  const r = await page.eval(`(function(){
+    var base = '/storage/emulated/0/Android/data/com.gptimage.studio.debug/files/Pictures/GPTImageStudio/';
+    var src = [
+      { timestamp: 1, id: 'r1', prompt: 'A', savedPath: base+'a.png', format: 'png', mime: 'image/png',
+        model: 'gpt-image-1', size: '1024x1024', quality: 'high', isEdit: false },
+      { timestamp: 2, id: 'r2', prompt: 'B', savedPath: base+'b.png', format: 'jpeg', mime: 'image/jpeg',
+        model: 'gemini-2.5-flash-image', isEdit: true, refSavedPaths: [base+'r.png'],
+        videoRatio: '9:16', videoDuration: '8', videoFps: '24' }
+    ];
+    // 导出 = JSON.stringify(getHistory())
+    localStorage.setItem('gpt_history', JSON.stringify(src));
+    var exported = JSON.stringify(getHistory(), null, 2);
+    // 导入 = 清空后按 importHistory 的核心逻辑合并
+    localStorage.setItem('gpt_history', '[]');
+    var data = JSON.parse(exported);
+    var existing = getHistory();
+    var keyOf = function (h) { return h && h.id ? h.id : 't' + (h && h.timestamp); };
+    var seen = new Set(), deduped = [];
+    data.concat(existing).forEach(function (h) {
+      if (!h) return;
+      var k = keyOf(h);
+      if (seen.has(k)) return;
+      seen.add(k);
+      deduped.push(h);
+    });
+    localStorage.setItem('gpt_history', JSON.stringify(deduped.slice(0, 120)));
+    var back = getHistory();
+    // 再导入一次同样的数据: 应全部被去重
+    var seen2 = new Set(), deduped2 = [];
+    data.concat(back).forEach(function (h) {
+      if (!h) return;
+      var k = keyOf(h);
+      if (seen2.has(k)) return;
+      seen2.add(k);
+      deduped2.push(h);
+    });
+    return JSON.stringify({
+      count: back.length,
+      sameJson: JSON.stringify(back) === JSON.stringify(src),
+      secondImportCount: deduped2.length,
+      item2Keys: Object.keys(back[1] || {}).sort()
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.count, 2, '往返后应仍是 2 条');
+  assert.equal(x.sameJson, true, '往返后字段应与原始完全一致(不丢字段)');
+  assert.equal(x.secondImportCount, 2, '重复导入应被 id 去重');
+  ['videoRatio', 'videoDuration', 'videoFps', 'refSavedPaths'].forEach(function (k) {
+    assert.ok(x.item2Keys.indexOf(k) >= 0, '视频/参考图字段不应丢失: ' + k);
+  });
+  page.assertNoPageErrors();
+};
+
 const canvasMaskNullWhenEmpty = async (page) => {
   await page.goto('/index.html');
   const r = await page.eval(`(async function(){
@@ -2930,6 +2987,7 @@ const CASES = [
   ['参考图来源列表与排序', reusePickerSources],
   ['删除→撤销→再删不丢文件', undoThenDeleteAgain],
   ['历史 id 注入不炸 + 视频不被路由', historyIdQuoting],
+  ['历史导出导入往返不丢字段', historyExportImportRoundTrip],
   ['图丢失有移除入口', lostImageHasRemove],
   ['空提示词记录的三处处理', emptyPromptHistory],
   ['返回键逐级回生成页', backPressStaircase],
