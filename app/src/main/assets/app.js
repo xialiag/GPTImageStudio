@@ -5827,10 +5827,30 @@ function loadHistory() {
     // 用户以为在取消收藏。改成⋯, 收藏态只用颜色(faved 类)表达。
     const moreIcon = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 
+    // 卡片图片区按作品真实比例显示: 原来固定 aspect-ratio:1 + object-fit:cover,
+    // 3:4 或 16:9 的图会被裁掉大半, 用户在历史里看不到作品全貌。
+    // size 形如 "1024x1536"; 解析失败则退回 1:1。
+    const _cardRatio = (function () {
+      // 图片: size 形如 "1024x1536"; 视频: ratio 形如 "16:9" / "9:16"
+      let w = 0, h = 0;
+      const m = /^(\d+)\s*[xX*]\s*(\d+)$/.exec(String(item.size || ''));
+      if (m) { w = parseInt(m[1], 10); h = parseInt(m[2], 10); }
+      if (!w || !h) {
+        const v = /^(\d+)\s*[:：]\s*(\d+)$/.exec(String(item.ratio || (item.params && item.params.videoRatio) || ''));
+        if (v) { w = parseInt(v[1], 10); h = parseInt(v[2], 10); }
+      }
+      if (!w || !h) return null;
+      // 极端长宽比(全景图/长截图)夹到 1:2.2 ~ 2.2:1, 免得一张图占满整屏
+      const r = w / h;
+      return Math.min(2.2, Math.max(1 / 2.2, r));
+    })();
+
     const div = document.createElement('div');
     // 内容签名: 决定能否复用旧节点(提示词/收藏/类型/时间任一变化都要重建)
+    // 签名必须涵盖所有影响渲染的字段: 漏了 size 时改了比例也不会重建节点,
+    // 卡片会一直保持旧宽高比(实测第二步验证时 3:4 的图仍是 1:1)
     const _sig = [item.timestamp, item.id || '', item.prompt || '', item.isEdit ? 1 : 0,
-      item.kind || 'image', isFav ? 1 : 0, item.mime || ''].join('|');
+      item.kind || 'image', isFav ? 1 : 0, item.mime || '', item.size || ''].join('|');
     div.className = 'history-item' + (isFav ? ' faved' : '');
     div.setAttribute('data-ts', item.timestamp);
     if (item.id) div.setAttribute('data-id', item.id);
@@ -5841,7 +5861,7 @@ function loadHistory() {
     // 旧实现把收藏/删除/填入全部浮在图片上并各占一个半透明圆, 一张图被 4 个控件切成碎片,
     // 提示词只能截断成 "Beautiful young wo…"。现在图片干净, 信息条承载全部操作。
     div.innerHTML = `
-      <div class="hi-media">
+      <div class="hi-media"${_cardRatio ? ' style="aspect-ratio:' + _cardRatio.toFixed(4) + '"' : ''}>
         ${isVideo ? '<video src="' + mediaSrc + '" controls playsinline preload="metadata"></video>' : '<img' + (mediaSrc ? ' src="' + mediaSrc + '"' : '') + ' alt="" loading="lazy">'}
         <span class="hi-badge ${item.isEdit ? 'edit' : (isVideo ? 'video' : 'gen')}">${isVideo ? '视频' : (item.isEdit ? '图生图' : '文生图')}</span>
         <button class="hi-more ${isFav ? 'faved' : ''}" onclick="event.stopPropagation();openHistoryActions(${JSON.stringify(favKey)})" title="${isFav ? '更多（已收藏）' : '更多'}">${moreIcon}</button>

@@ -3128,6 +3128,35 @@ const historyFilterOverflowHint = async (page) => {
   assert.equal(x.marked, x.overflowing, 'is-overflowing 标记要与真实溢出状态一致');
 };
 
+// ---------- 历史卡片按作品真实比例显示 ----------
+// 原来固定 aspect-ratio:1 + object-fit:cover, 3:4 或 16:9 的图被裁掉大半,
+// 用户在历史里看不到作品全貌; 且 grid 默认 stretch 会把矮卡拉到同高, 图下留大片空白。
+const historyCardAspectRatio = async (page) => {
+  const r = await page.eval(`(function(){
+    switchTab('history');
+    var its = Array.from(document.querySelectorAll('#historyGrid .history-item'));
+    if (its.length < 2) return JSON.stringify({skip:true});
+    return JSON.stringify({
+      ratios: its.map(function(it){
+        var m = it.querySelector('.hi-media');
+        return m && m.style.aspectRatio ? m.style.aspectRatio : '';
+      }),
+      // 卡片高度 - 图片区高度 应等于信息条高度(约 33~40px), 不能有拉伸空白
+      gaps: its.map(function(it){
+        var m = it.querySelector('.hi-media');
+        return Math.round(it.getBoundingClientRect().height - m.getBoundingClientRect().height);
+      })
+    });
+  })()`);
+  const x = JSON.parse(r);
+  if (x.skip) return;
+  // 3:4 = 0.6667, 1:1 = 1
+  assert.ok(/0\.66|0\.67/.test(x.ratios[1] || ''), '3:4 的作品应按其真实比例设置 aspect-ratio, 实际: ' + x.ratios[1]);
+  x.gaps.forEach(function (g, i) {
+    assert.ok(g > 20 && g < 50, '第 ' + (i + 1) + ' 张卡片图下不应有拉伸空白(高度差应在信息条范围内), 实际 ' + g + 'px');
+  });
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['所有 tab 都能渲染', allTabsRender],
@@ -3307,6 +3336,12 @@ const CASES = [
     ] }),
   }],
   ['焚决空态给出下一步', promptEmptyHasAction],
+  ['历史卡片按作品比例显示', historyCardAspectRatio, {
+    mock: buildMock({ history: [
+      { timestamp: 1, prompt: 'a', model: 'gpt-image-1', size: '1024x1024', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
+      { timestamp: 2, prompt: 'b', model: 'gpt-image-1', size: '1024x1536', savedPath: '/f/b.png', format: 'png', mime: 'image/png' },
+    ] }),
+  }],
   ['筛选组溢出有提示', historyFilterOverflowHint, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },
