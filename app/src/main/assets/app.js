@@ -2736,17 +2736,19 @@ function restoreHistoryMode() {
 async function exportHistory() {
   const history = getHistory();
   const name = 'GPTImage_history_' + Date.now() + '.json';
-  // 120 张 × 3MB 原图 → base64 后约 500MB 字符串, WebView 里会卡死甚至 OOM。
-  // 明确告知并给出可取消的判断依据; 用户可先筛选后再导。
-  if (history.length > 120) {
-    showToast('记录过多(' + history.length + ' 条), 带图导出可能很慢。建议先删除不需要的记录再导出', 'warn');
+  // 历史本身上限 120 条, 空列表再打包只会得到一个 [] 文件, 用户以为备份成功。
+  if (!history.length) {
+    showToast('没有可导出的记录', 'warn');
+    return;
   }
   showToast('正在打包 ' + history.length + ' 条记录(含图片)…', 'ok');
   // 峰值内存保护: 120 张 × 3MB 原图 → base64 后约 480MB。
   // 旧实现把所有条目塞进数组再一次性 JSON.stringify, 内存里同时存在
   // "base64 数组 + 拼好的大字符串" 两份 ≈ 1GB, WebView 直接 OOM 白屏。
   // 现在改成逐条拼接(读完就丢), 并对累计体积设硬上限, 超了降级为仅元数据。
-  const MAX_EXPORT_BYTES = 150 * 1024 * 1024;   // 150MB: 远超正常备份需求, 低于它不太可能 OOM
+  // 按字符串长度计: base64 全是 ASCII, 与实际字节近似; 中文提示词略少算,
+  // 所以超限只会让导出比 150MB 稍小/稍大一点点, 不会再回到 1GB 量级。
+  const MAX_EXPORT_BYTES = 150 * 1024 * 1024;
   let withImage = 0;
   let droppedForSize = 0;
   const parts = [];
@@ -2829,6 +2831,21 @@ function exportHistoryMetaOnly() {
   showToast('历史已导出');
 }
 
+// 导入上限按 file.size(字节)判断。导出上限是 150MB **字符**, 中文字符比字节少,
+// 所以自己导出的文件字节数会略高于 150MB —— 留 50MB 余量, 否则自己的备份会被自己拒掉。
+const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
+
+/** 导入前置校验: 返回用户可读的错误文案, 通过则返回 ''。 */
+function checkImportFile(file) {
+  if (!file) return '没有选择文件';
+  if (!file.size) return '备份文件是空的';
+  if (file.size > MAX_IMPORT_BYTES) {
+    const mb = Math.round(file.size / 1024 / 1024);
+    return '备份文件过大（' + mb + 'MB），导入可能因内存不足失败。请分批导出后再导入';
+  }
+  return '';
+}
+
 function importHistory() {
   const input = document.createElement('input');
   input.type = 'file';
@@ -2836,6 +2853,8 @@ function importHistory() {
   input.onchange = (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
+    const why = checkImportFile(file);
+    if (why) { showToast(why, 'error'); return; }
     const reader = new FileReader();
     reader.onload = async (ev) => {
       try {

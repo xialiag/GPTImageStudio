@@ -3237,6 +3237,43 @@ const exportRespectsSizeCap = async (page) => {
   assert.ok(x.lenMB < 200, '导出体积应被上限钳住, 实际 ' + x.lenMB + 'MB');
 };
 
+// ---------- 空历史导出不应产出空文件 ----------
+// 历史上限 120 条, 空列表再打包只会得到一个 [] 文件, 用户以为备份成功。
+const exportEmptyHistoryNoFile = async (page) => {
+  const r = await page.eval(`(async function(){
+    localStorage.removeItem('gpt_history');
+    var calls = 0, toasts = [];
+    window.showToast = function(m){ toasts.push(m); };
+    window.NativeBridge.exportTextFile = function(){ calls++; return '/tmp/x.json'; };
+    await exportHistory();
+    return JSON.stringify({ calls: calls, msg: toasts.join('|') });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.calls, 0, '空历史不应写出文件');
+  assert.ok(/没有可导出的记录/.test(x.msg), '应提示没有可导出的记录, 实际: ' + x.msg);
+};
+
+// ---------- 导入前置校验: 超大文件在 parse 前就拒绝 ----------
+// 自己导出的 150MB 字符备份字节数会略高于 150MB, 上限留了 50MB 余量;
+// 超过 200MB 再 JSON.parse 峰值会翻倍, 直接 OOM 白屏。
+const importRejectsOversizeFile = async (page) => {
+  const r = await page.eval(`(function(){
+    return JSON.stringify({
+      big: checkImportFile({ size: 300 * 1024 * 1024 }),
+      exact: checkImportFile({ size: 200 * 1024 * 1024 }),
+      empty: checkImportFile({ size: 0 }),
+      none: checkImportFile(null),
+      ok: checkImportFile({ size: 1024 * 1024 })
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(/过大/.test(x.big) && /300MB/.test(x.big), '超大文件应被拒绝并报出体积, 实际: ' + x.big);
+  assert.equal(x.exact, '', '正好 200MB 应放行(边界不误伤)');
+  assert.ok(/空/.test(x.empty), '空文件应提示, 实际: ' + x.empty);
+  assert.ok(/没有选择/.test(x.none), '未选文件应提示, 实际: ' + x.none);
+  assert.equal(x.ok, '', '正常大小应通过校验');
+};
+
 // ---------- 生成中不能改参数后静默不出图 ----------
 // regenerateVariant 原来先改 size/model/seed 再 await generate(),
 // 而生成中 generate() 会被守卫直接 return —— 参数被悄悄改掉却没新图。
@@ -3286,6 +3323,8 @@ const CASES = [
   ['自定义尺寸增删改', customSizeFlow],
   ['导出历史有反馈', historyExportImport],
   ['导出体积上限降级为元数据', exportRespectsSizeCap],
+  ['导出空历史不写文件', exportEmptyHistoryNoFile],
+  ['导入拒绝超大备份文件', importRejectsOversizeFile],
   ['清空提示词不动参考图', clearPromptOnly],
   ['参考图纳入与去重', referenceImageFlow],
   ['参数控件联动与收敛', paramControlsSync],
