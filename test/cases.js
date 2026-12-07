@@ -3157,6 +3157,50 @@ const historyCardAspectRatio = async (page) => {
   });
 };
 
+// ---------- 参考图删除按 savedPath 定位(不是下标) ----------
+// 渲染时写下标, 但 _refHistoryWriteQueue 可能在之后 unshift 新图,
+// 再按下标 splice 会删掉别的条目(用户看到"删 A 掉 B")。
+const refDeleteUsesSavedPath = async (page) => {
+  const r = await page.eval(`(function(){
+    // 初始: [A, B]; 点删除 A(渲染时 A 的下标是 0)
+    var before = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]').map(function(x){return x.name;});
+    // 模拟: 渲染之后又上传了一张新图(排在最前), 导致 A 的下标从 0 变成 1
+    var rh = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]');
+    rh.unshift({ savedPath: '/f/new.png', name: 'new', mime: 'image/png', ts: 999 });
+    localStorage.setItem('gpt_refHistory', JSON.stringify(rh));
+    // 用户点的是渲染时的 A(savedPath 已写进 onclick)
+    deleteRefHistoryItem('/f/a.png');
+    var after = JSON.parse(localStorage.getItem('gpt_refHistory') || '[]').map(function(x){return x.name;});
+    return JSON.stringify({ before: before, after: after });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.after.indexOf('a') < 0, '应删掉被点击的 a, 实际: ' + x.after.join(','));
+  assert.ok(x.after.indexOf('b') >= 0, 'b 不能被误删, 实际: ' + x.after.join(','));
+  assert.ok(x.after.indexOf('new') >= 0, '期间新增的 new 不能被误删, 实际: ' + x.after.join(','));
+};
+
+// ---------- 视觉结果不覆盖用户已编辑的提示词 ----------
+// 反推/填充/姿态/完善最长 180s, 期间用户继续写提示词, 回来时不能整段覆盖。
+const visionDoesNotClobberInput = async (page) => {
+  const r = await page.eval(`(function(){
+    var inp = document.getElementById('promptInput');
+    // 模拟: 请求发起时输入框是 "baseline"
+    var baseline = 'baseline';
+    inp.value = 'baseline';
+    // 用户等待期间改成 "user edited"
+    inp.value = 'user edited';
+    _applyVisionResult(baseline, 'AI 结果', 'ok');
+    var after = inp.value;
+    // 输入框未变时应直接写入
+    inp.value = 'same';
+    _applyVisionResult('same', 'AI 结果2', 'ok');
+    return JSON.stringify({ afterEdit: after, unchanged: inp.value });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.afterEdit, 'user edited', '用户已编辑时不能被反推结果覆盖, 实际: ' + x.afterEdit);
+  assert.equal(x.unchanged, 'AI 结果2', '输入框未变时应正常写入, 实际: ' + x.unchanged);
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['所有 tab 都能渲染', allTabsRender],
@@ -3263,6 +3307,12 @@ const CASES = [
   }],
   ['删除历史可撤销(窗口内不删文件)', deleteUndo],
   ['删除窗口结束后真删文件', deleteCommitsAfterWindow],
+  ['参考图删除按 savedPath 定位', refDeleteUsesSavedPath, {
+    mock: buildMock({ refHistory: [
+      { savedPath: '/f/a.png', name: 'a', mime: 'image/png', ts: 1 },
+      { savedPath: '/f/b.png', name: 'b', mime: 'image/png', ts: 2 },
+    ] }),
+  }],
   ['参考图删除可撤销(插回原位置)', refDeleteUndo, {
     mock: buildMock({ refHistory: [
       { savedPath: '/f/r0.png', name: 'r0', mime: 'image/png', ts: 0 },
@@ -3336,6 +3386,7 @@ const CASES = [
     ] }),
   }],
   ['焚决空态给出下一步', promptEmptyHasAction],
+  ['视觉结果不覆盖已编辑的提示词', visionDoesNotClobberInput],
   ['历史卡片按作品比例显示', historyCardAspectRatio, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', size: '1024x1024', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },

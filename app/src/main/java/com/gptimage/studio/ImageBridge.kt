@@ -46,6 +46,14 @@ class ImageBridge(
     // 进行中的 OkHttp Call 登记表: 供 cancelRequest 真正中断(旧实现是空函数, 取消后请求照常跑完并计费)
     private val activeCalls = ConcurrentHashMap<String, Call>()
 
+    /**
+     * 用户明确授权过的 SAF 目录 tree(由 pickImageDirectory 写入)。
+     * readImageUriAsync 只允许读取这些 tree 下的 URI —— 原来它对任意 content:// 直接
+     * openInputStream, 任何 HTML 注入点都能借它把同一 provider 下别的文件(甚至已落盘的
+     * 私有图)读成 dataURL 外发, 是全仓唯一无守卫的读文件通道。
+     */
+    private val grantedTrees = java.util.concurrent.CopyOnWriteArraySet<String>()
+
     // WebView 销毁后不能再 evaluateJavascript; 后台任务(可能正在写盘, 不可中断)完成时会走到 postResult
     @Volatile private var released = false
 
@@ -302,6 +310,8 @@ class ImageBridge(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
+            // 记下来: readImageUriAsync 只放行这些 tree 下的 URI
+            grantedTrees.add(uri.toString())
             postResult(requestId, JSONObject.quote(uri.toString()))
         }
     }
@@ -355,9 +365,46 @@ class ImageBridge(
         }
     }
 
+    /**
+     * 该 URI 是否允许被 readImageUriAsync 读取。
+     * 唯一合法来源是 listImagesInDirectory 列出的文件, 而它只接受 pickImageDirectory
+     * 授权过的 tree —— 所以这里做前缀匹配即可。
+     */
+    private fun isUriReadable(uriStr: String): Boolean {
+        if (uriStr.isBlank()) return false
+        if (grantedTrees.isEmpty()) return false
+        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
+        // 只接受 content:// 或 file://, 且必须是已授权 tree 下的文档
+        val scheme = uri.scheme ?: return false
+        if (scheme != "content") return false
+        val docId = runCatching {
+            android.provider.DocumentsContract.getDocumentId(uri)
+        }.getOrNull()
+        if (docId.isNullOrBlank()) return false
+        // tree id 是 document id 的前缀(子文件 id 形如 "primary:DCIM/xxx.jpg",
+        // tree id 形如 "primary:DCIM"), 逐个已授权 tree 比对。
+        // 集合 = 本会话 pickImageDirectory 记录的 + 系统持久授权(重启后仍在, 不依赖内存态)
+        val allTrees = grantedTrees +
+            activity.contentResolver.persistedUriPermissions.map { it.uri.toString() }
+        return allTrees.any { treeStr ->
+            val treeId = runCatching {
+                android.provider.DocumentsContract.getTreeDocumentId(Uri.parse(treeStr))
+            }.getOrNull()
+            !treeId.isNullOrBlank() && (docId == treeId || docId.startsWith("$treeId/"))
+        }
+    }
+
     /** 按 uri 读一张图, 返回 dataURL(供 JS 侧缩略图/参考图使用)。 */
     @JavascriptInterface
     fun readImageUriAsync(requestId: String, uriStr: String) {
+        // 只允许读两类内容: (1) 用户在本会话里通过 pickImageDirectory 授权过的 tree 下文件;
+        // (2) 应用自己的 file provider 目录(SAF 选图后由系统给的临时读权限也在此列)。
+        // 其余一律拒绝 —— 见 grantedTrees 字段上的说明。
+        if (!isUriReadable(uriStr)) {
+            Logger.w(TAG, "readImageUriAsync 拒绝未授权 URI: ${uriStr.take(80)}")
+            postResult(requestId, JSONObject.quote(""))
+            return
+        }
         submitIo(requestId) {
             val url = try {
                 val uri = Uri.parse(uriStr)

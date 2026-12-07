@@ -2577,7 +2577,28 @@ function toggleDebugServer() {
   if (hasNativeBridge() && NativeBridge.setDebugServer) {
     NativeBridge.setDebugServer(on);
   }
-  showToast(on ? '调试服务器已开启' : '调试服务器已关闭');
+  // 回读真实状态再提示: 端口被占(常见于另一个调试 app 也监听 19866)时
+  // start() 会静默失败, 无条件提示"已开启"会让用户拿着不可用的地址去排错。
+  var actual = on;
+  try {
+    if (hasNativeBridge() && NativeBridge.isDebugServerRunning) {
+      actual = !!NativeBridge.isDebugServerRunning();
+    }
+  } catch (e) {}
+  if (on && !actual) {
+    showToast('调试服务器启动失败(端口 19866 可能被占用)', 'error');
+    if (toggle) toggle.checked = false;
+    return;
+  }
+  // 地址文案同步刷新: 原来只在初始化时写一次, 开关后仍是旧值
+  var urlEl = document.getElementById('debugServerUrl');
+  if (urlEl && actual) {
+    try {
+      var u = NativeBridge.getDebugServerUrl ? NativeBridge.getDebugServerUrl() : '';
+      if (u) urlEl.textContent = u;
+    } catch (e) {}
+  }
+  showToast(actual ? '调试服务器已开启' : '调试服务器已关闭', actual ? 'ok' : 'ok');
 }
 
 // ===== 日志页面 =====
@@ -3501,6 +3522,35 @@ function refinePromptWithImage(btn) {
   return runAiTask('完善提示词', function () { return __impl_refinePromptWithImage(btn); });
 }
 
+/**
+ * 视觉类请求(反推/填充/姿态/完善)回来时安全写回提示词。
+ * 这类请求最长 180s, 期间用户很可能继续在输入框里写东西 —— 无条件覆盖会把新写的内容
+ * 直接冲掉, 且无从恢复。所以: 输入框没变才直接写; 变了就只提示, 由用户点按钮决定。
+ * @param {string} baseline 请求发起时的输入框内容
+ * @param {string} value    要写入的新内容
+ * @param {string} okMsg    正常写入时的提示
+ */
+function _applyVisionResult(baseline, value, okMsg) {
+  const input = document.getElementById('promptInput');
+  const counter = document.getElementById('charCount');
+  if (!input) return;
+  const now = input.value;
+  if (baseline && now !== baseline) {
+    showToast('已完成，但你已编辑提示词，未覆盖', 'warn', {
+      label: '用新结果',
+      onClick: function () {
+        input.value = value;
+        if (counter) counter.textContent = value.length;
+        showToast('已填入新结果');
+      },
+    });
+    return;
+  }
+  input.value = value;
+  if (counter) counter.textContent = value.length;
+  showToast(okMsg);
+}
+
 async function __impl_reversePromptFromImage(img) {
   if (!img || !img.b64) { showToast('未选择图片', 'error'); return; }
   const promptInput = document.getElementById('promptInput');
@@ -3511,6 +3561,9 @@ async function __impl_reversePromptFromImage(img) {
   const lastPrompt = state.lastReversePrompt;
   // 用内容指纹比较而非整串 base64: 4MB 字符串逐字符比较既慢, lastReverseRef 又会常驻一份副本
   const isIterate = !!lastPrompt && !!img.b64 && state.lastReverseRef === simpleHash(img.b64);
+  // 记下请求发起时的输入框内容: 反推最长 180s, 期间用户完全可能继续写提示词。
+  // 回来时若输入框已变, 不能无条件覆盖(会把用户新写的内容冲掉)。
+  const _inputAtStart = promptInput ? promptInput.value : '';
   try {
     const url = apiUrl(state.visionBaseUrl, '/chat/completions');
     const messages = [
@@ -3573,9 +3626,7 @@ async function __impl_reversePromptFromImage(img) {
     // 记录为"上一次反推提示词"供下次迭代完善
     state.lastReversePrompt = finalPrompt;
     state.lastReverseRef = img.b64 ? simpleHash(img.b64) : '';
-    promptInput.value = finalPrompt;
-    document.getElementById('charCount').textContent = finalPrompt.length;
-    showToast(isIterate ? '已基于上次完善反推提示词' : '反推完成，已填入提示词');
+    _applyVisionResult(_inputAtStart, finalPrompt, isIterate ? '已基于上次完善反推提示词' : '反推完成，已填入提示词');
     // 本次临时反推要求用完即清, 下次恢复默认
     state.tempReversePrompt = '';
   } catch (e) {
@@ -3622,6 +3673,7 @@ async function __impl_fillFeaturesFromRef() {
   const curPrompt = promptInput ? promptInput.value.trim() : '';
   if (!curPrompt) { showToast('请先填入提示词（预设/复制）', 'error'); return; }
   showToast('正在填充人物特征...');
+  const _inputAtStart = promptInput ? promptInput.value : '';
   try {
     // 多张参考图全部分析，综合提取人物特征
     const contentParts = [
@@ -3656,9 +3708,7 @@ async function __impl_fillFeaturesFromRef() {
     }
     if (!content) throw new Error('视觉模型未返回结果');
     const filled = content.trim();
-    promptInput.value = filled;
-    document.getElementById('charCount').textContent = filled.length;
-    showToast('人物特征已填充进提示词');
+    _applyVisionResult(_inputAtStart, filled, '人物特征已填充进提示词');
   } catch (e) {
     jsLog('E', 'Vision', '填充失败: ' + e.message);
     showToast('填充失败: ' + formatErr(e), 'error');
@@ -3703,6 +3753,7 @@ async function __impl_reversePoseFromImage(img) {
   const cur = promptInput ? promptInput.value.trim() : '';
   jsLog('I', 'Vision', '姿态反推开始, model=' + state.visionModel + ', img_len=' + img.b64.length + ', prompt_len=' + cur.length);
   showToast('正在反推人物姿态...');
+  const _inputAtStart = promptInput ? promptInput.value : '';
   try {
     const url = apiUrl(state.visionBaseUrl, '/chat/completions');
     const messages = [
@@ -3747,9 +3798,7 @@ async function __impl_reversePoseFromImage(img) {
     jsLog('I', 'Vision', '姿态反推成功, 长度=' + finalPose.length);
     // 填入提示词输入框: 保留原提示词, 换行追加姿态描述(便于复制动作)
     const merged = cur ? (cur + '\n' + finalPose) : finalPose;
-    promptInput.value = merged;
-    document.getElementById('charCount').textContent = merged.length;
-    showToast('姿态反推完成，已加入提示词');
+    _applyVisionResult(_inputAtStart, merged, '姿态反推完成，已加入提示词');
     // 本次临时姿态反推要求用完即清
     state.tempPosePrompt = '';
   } catch (e) {
@@ -3765,6 +3814,7 @@ async function __impl_refinePromptWithImage(btn) {
   if (!state.visionApiKey) { showToast('请先配置视觉模型 API Key', 'error'); return; }
 
   jsLog('I', 'Vision', '完善入口: btn=' + (typeof btn) + ', hasRef=' + state.references.length + ', previewItem=' + (state.previewItem ? state.previewItem.isEdit : 'none'));
+  const _inputAtStart = (document.getElementById('promptInput') || {}).value || '';
 
   // 兼容按钮(this)/src 字符串/数组(多张生成图)
   let genSrcs = [];
@@ -3840,10 +3890,7 @@ async function __impl_refinePromptWithImage(btn) {
     }
     if (!content) throw new Error('视觉模型未返回结果');
     const finalPrompt = content.trim();
-    const promptInput = document.getElementById('promptInput');
-    promptInput.value = finalPrompt;
-    document.getElementById('charCount').textContent = finalPrompt.length;
-    showToast('提示词已完善');
+    _applyVisionResult(_inputAtStart, finalPrompt, '提示词已完善');
   } catch (e) {
     jsLog('E', 'Vision', '完善失败: ' + e.message);
     showToast('完善失败: ' + formatErr(e), 'error');
@@ -4046,6 +4093,13 @@ async function generate() {
 // ===== 批处理生成 =====
 async function generateBatch(prompt) {
   if (typeof BatchMode === 'undefined') return;
+  // 在途守卫: generate() 在批处理分支里就地 return 并跳过它自己的 finally,
+  // 若这里不拦, 批处理跑到第 N 张时点「开始生成」会再起一条单张生成,
+  // 第二轮的 finally 会把批处理仍在用的 state._genParams 清掉、按钮恢复可点。
+  if (state.generating) {
+    showToast('正在生成中，请等当前任务结束', 'warn');
+    return;
+  }
   const files = BatchMode.getFiles();
   if (files.length === 0) { showToast('请先选择参考图', 'error'); return; }
 
@@ -6146,7 +6200,10 @@ function renderRefHistory() {
       div.onclick = function () { toggleSelectRefHist(path); };
     }
     const checkHtml = manage ? ('<span class="ref-check">' + (isSel ? '✓' : '') + '</span>') : '';
-    const delHtml = manage ? '' : ('<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + i + ')" aria-label="删除参考图">✕</button>');
+    // 用 savedPath 作删除标识(不是下标): 下标是渲染时的快照, 而 _refHistoryWriteQueue
+    // 可能在这之后 unshift 了新图, 再按下标 splice 就会删掉别的图(实测"删 A 掉 B")。
+    const delKey = JSON.stringify(String(path || ''));
+    const delHtml = manage ? '' : ('<button class="hi-del" onclick="event.stopPropagation();deleteRefHistoryItem(' + delKey + ')" aria-label="删除参考图">✕</button>');
     const paint = function(src) {
       if (!div.isConnected) return;
       if (!src) {
@@ -6236,11 +6293,25 @@ function deleteSelectedRefHistory() {
 // 原来点 ✕ 就立刻删文件, 而参考图最多 60 张、每张都是用户上传/生成的原图, 误触即永久丢失。
 let _pendingRefDelete = null;
 
-function deleteRefHistoryItem(i) {
+/**
+ * 删除一张参考图历史。
+ * @param key savedPath 字符串(新调用); 兼容传数字下标(旧调用/外部脚本)。
+ * 必须按 savedPath 定位: 渲染后数组可能被新增/去重 unshift 改变, 按下标会删错条目。
+ */
+function deleteRefHistoryItem(key) {
   const rh = parseArray('gpt_refHistory').filter(function (x) { return x && typeof x === 'object' && typeof x.savedPath === 'string'; });
-  const item = rh[i];
-  if (!item) return;
-  rh.splice(i, 1);
+  let idx = -1;
+  if (typeof key === 'number') {
+    idx = key;   // 兼容旧下标调用
+  } else {
+    const target = String(key || '');
+    if (!target) return;
+    idx = rh.findIndex(function (x) { return x.savedPath === target; });
+  }
+  if (idx < 0 || idx >= rh.length) return;
+  const item = rh[idx];
+  const i = idx;
+  rh.splice(idx, 1);
   safeSetItem('gpt_refHistory', JSON.stringify(rh));
   renderRefHistory();
   // 上一笔尚未提交就删下一张 → 立即提交上一笔, 不累积待删项
@@ -6253,7 +6324,9 @@ function deleteRefHistoryItem(i) {
     commitFileDelete(item);
     _pendingRefDelete = null;
   }, 6000);
-  _pendingRefDelete = { item: item, index: i, timer: timer };
+  // 记锚点: 撤销时插回"原前一张"之后, 不依赖会漂移的下标
+  const prevItem = i > 0 ? rh[i - 1] : null;
+  _pendingRefDelete = { item: item, index: i, prevPath: prevItem ? prevItem.savedPath : null, timer: timer };
   showToast('已删除，点此撤销', 'warn', { label: '撤销', onClick: undoLastRefDelete });
 }
 
@@ -6262,10 +6335,17 @@ function undoLastRefDelete() {
   clearTimeout(_pendingRefDelete.timer);
   const item = _pendingRefDelete.item;
   const index = _pendingRefDelete.index;
+  const prevPath = _pendingRefDelete.prevPath;
   _pendingRefDelete = null;
   const rh = parseArray('gpt_refHistory');
-  // 期间可能又新增/删除了别的, 索引可能越界 → 夹到合法范围
-  const at = Math.max(0, Math.min(index, rh.length));
+  // 期间可能又新增/删除了别的, 按下标插回会落到错误位置。
+  // 用删除时记录的"原前一张"作锚点: 插回它后面; 锚点已不在(也被删了)时退回原下标。
+  let at = -1;
+  if (prevPath) {
+    const pi = rh.findIndex(function (x) { return x && x.savedPath === prevPath; });
+    if (pi >= 0) at = pi + 1;
+  }
+  if (at < 0) at = Math.max(0, Math.min(index, rh.length));
   rh.splice(at, 0, item);
   safeSetItem('gpt_refHistory', JSON.stringify(rh));
   renderRefHistory();
