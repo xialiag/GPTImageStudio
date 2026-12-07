@@ -3201,6 +3201,67 @@ const visionDoesNotClobberInput = async (page) => {
   assert.equal(x.unchanged, 'AI 结果2', '输入框未变时应正常写入, 实际: ' + x.unchanged);
 };
 
+// ---------- 导出体积上限: 超限降级为仅元数据 ----------
+// 120 张 × 3MB 原图 → base64 后约 480MB。旧实现一次性 stringify 会 OOM;
+// 现在逐条拼接 + 150MB 硬上限, 超限的条目只导文字。
+const exportRespectsSizeCap = async (page) => {
+  const r = await page.eval(`(async function(){
+    // 造 3 条记录, 让 readImageB64 每张返回 ~60MB 的假 base64(模拟大图)
+    localStorage.setItem('gpt_history', JSON.stringify([
+      { timestamp: 1, id:'a', prompt:'p1', savedPath:'/f/a.png', format:'png', mime:'image/png' },
+      { timestamp: 2, id:'b', prompt:'p2', savedPath:'/f/b.png', format:'png', mime:'image/png' },
+      { timestamp: 3, id:'c', prompt:'p3', savedPath:'/f/c.png', format:'png', mime:'image/png' },
+    ]));
+    var big = new Array(60 * 1024 * 1024).join('A');
+    window.NativeBridge.readSavedFileAsync = function(rid){ 
+      setTimeout(function(){
+        if (window._nativeBridge && window._nativeBridge.onResult) {
+          window._nativeBridge.onResult(rid, JSON.stringify({ result: 'data:image/png;base64,' + big }));
+        }
+      }, 0);
+    };
+    var got = null;
+    window.NativeBridge.exportTextFile = function(n, c, m){ got = { len: c.length, body: c }; return '/tmp/' + n; };
+    window.showToast = function(){};
+    await exportHistory();
+    var parsed = JSON.parse(got.body);
+    return JSON.stringify({
+      total: parsed.length,
+      withB64: parsed.filter(function(x){ return !!x.b64; }).length,
+      lenMB: Math.round(got.len / 1024 / 1024)
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.equal(x.total, 3, '导出应包含全部 3 条(元数据不丢)');
+  assert.ok(x.withB64 < 3, '超出 150MB 上限后应降级为仅元数据, 实际带图 ' + x.withB64 + ' 条');
+  assert.ok(x.lenMB < 200, '导出体积应被上限钳住, 实际 ' + x.lenMB + 'MB');
+};
+
+// ---------- 生成中不能改参数后静默不出图 ----------
+// regenerateVariant 原来先改 size/model/seed 再 await generate(),
+// 而生成中 generate() 会被守卫直接 return —— 参数被悄悄改掉却没新图。
+const regenBlockedWhileGenerating = async (page) => {
+  const r = await page.eval(`(async function(){
+    state.generating = true;
+    var beforeModel = state.model, beforeSize = state.size;
+    var img = { prompt: 'p', _params: { size: '2048x2048', model: 'some-other-model', taskType: 'image' } };
+    var toasts = [];
+    window.showToast = function(m){ toasts.push(m); };
+    await regenerateVariant(img);
+    var afterModel = state.model, afterSize = state.size;
+    state.generating = false;
+    return JSON.stringify({
+      modelKept: beforeModel === afterModel,
+      sizeKept: beforeSize === afterSize,
+      msg: toasts.join('|')
+    });
+  })()`);
+  const x = JSON.parse(r);
+  assert.ok(x.modelKept, '生成中不应改动当前模型参数, 实际被改成: ' + x.modelKept);
+  assert.ok(x.sizeKept, '生成中不应改动当前尺寸参数');
+  assert.ok(/正在生成/.test(x.msg), '应明确提示正在生成中, 实际: ' + x.msg);
+};
+
 const CASES = [
   ['冒烟: 页面加载', smoke],
   ['所有 tab 都能渲染', allTabsRender],
@@ -3224,6 +3285,7 @@ const CASES = [
   ['多配置互不串台', profileIsolation],
   ['自定义尺寸增删改', customSizeFlow],
   ['导出历史有反馈', historyExportImport],
+  ['导出体积上限降级为元数据', exportRespectsSizeCap],
   ['清空提示词不动参考图', clearPromptOnly],
   ['参考图纳入与去重', referenceImageFlow],
   ['参数控件联动与收敛', paramControlsSync],
@@ -3387,6 +3449,7 @@ const CASES = [
   }],
   ['焚决空态给出下一步', promptEmptyHasAction],
   ['视觉结果不覆盖已编辑的提示词', visionDoesNotClobberInput],
+  ['生成中不静默改参数', regenBlockedWhileGenerating],
   ['历史卡片按作品比例显示', historyCardAspectRatio, {
     mock: buildMock({ history: [
       { timestamp: 1, prompt: 'a', model: 'gpt-image-1', size: '1024x1024', savedPath: '/f/a.png', format: 'png', mime: 'image/png' },

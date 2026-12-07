@@ -2742,36 +2742,57 @@ async function exportHistory() {
     showToast('记录过多(' + history.length + ' 条), 带图导出可能很慢。建议先删除不需要的记录再导出', 'warn');
   }
   showToast('正在打包 ' + history.length + ' 条记录(含图片)…', 'ok');
+  // 峰值内存保护: 120 张 × 3MB 原图 → base64 后约 480MB。
+  // 旧实现把所有条目塞进数组再一次性 JSON.stringify, 内存里同时存在
+  // "base64 数组 + 拼好的大字符串" 两份 ≈ 1GB, WebView 直接 OOM 白屏。
+  // 现在改成逐条拼接(读完就丢), 并对累计体积设硬上限, 超了降级为仅元数据。
+  const MAX_EXPORT_BYTES = 150 * 1024 * 1024;   // 150MB: 远超正常备份需求, 低于它不太可能 OOM
   let withImage = 0;
-  const packed = [];
+  let droppedForSize = 0;
+  const parts = [];
+  let accLen = 0;
   for (let i = 0; i < history.length; i++) {
     const h = history[i];
     const copy = Object.assign({}, h);
     // 单条不要带 showcase 之类的大冗余; b64 只在读成功时写
     delete copy._b64;
-    if (h.savedPath && hasNativeBridge()) {
+    if (h.savedPath && hasNativeBridge() && accLen < MAX_EXPORT_BYTES) {
       try {
         const b64 = await readImageB64(h.savedPath);
         if (b64 && b64.length > 100) {
-          copy.b64 = b64;
-          copy.mime = h.mime || ('image/' + (h.format || state.format));
-          withImage++;
+          // 读完才知道真实大小: 加进去会顶穿上限就丢弃这张(只保留元数据),
+          // 而不是先按平均值预估 —— 单张图可能从 100KB 到 10MB, 预估必然错。
+          if (accLen + b64.length > MAX_EXPORT_BYTES) {
+            droppedForSize++;
+          } else {
+            copy.b64 = b64;
+            copy.mime = h.mime || ('image/' + (h.format || state.format));
+            withImage++;
+          }
         }
       } catch (e) {
         // 单个图读失败不影响整体导出
       }
+    } else if (h.savedPath) {
+      droppedForSize++;   // 已超上限: 后续条目一律只导元数据
     }
-    packed.push(copy);
+    const piece = JSON.stringify(copy);
+    accLen += piece.length;
+    parts.push(piece);
   }
-  const json = JSON.stringify(packed, null, 2);
-  const meta = { exportedAt: Date.now(), count: packed.length, withImage: withImage };
+  const json = '[' + parts.join(',\n') + ']';
+  parts.length = 0;   // 释放分段数组, 只留最终字符串
+  const meta = { exportedAt: Date.now(), count: history.length, withImage: withImage };
   try { jsLog('I', 'Export', '历史导出 ' + meta.count + ' 条, 含图 ' + meta.withImage + ' 条, ' + Math.round(json.length / 1024) + 'KB'); } catch (e) {}
   const doSave = function (payload, fname) {
     if (hasNativeBridge() && NativeBridge.exportTextFile) {
       let path = '';
       try { path = NativeBridge.exportTextFile(fname, payload, 'application/json') || ''; } catch (e) {}
-      showToast(path ? ('已导出 ' + meta.withImage + '/' + meta.count + ' 条含图 → ' + path) : '导出失败',
-        path ? 'ok' : 'error');
+      const sizeNote = droppedForSize > 0
+        ? ('；' + droppedForSize + ' 条因超出体积上限只导了文字')
+        : '';
+      showToast(path ? ('已导出 ' + meta.withImage + '/' + meta.count + ' 条含图' + sizeNote + ' → ' + path) : '导出失败',
+        path ? (droppedForSize > 0 ? 'warn' : 'ok') : 'error');
       return true;
     }
     return false;
@@ -5206,6 +5227,13 @@ async function regenerateVariant(img) {
   const prompt = (img && img.prompt) || state.lastGeneratePrompt || '';
   if (!prompt) { showToast('缺少提示词，无法生成变体', 'error'); return; }
   if (!p) { showToast('缺少生成参数，请重新生成一次', 'warn'); return; }
+  // 必须在改 state 之前判: 原来改完 size/model/seed 再 await generate(),
+  // 而 generate() 开头就有 state.generating 守卫会直接 return ——
+  // 用户的当前参数已经被悄悄换成这张图的历史参数, 却没有新图产出。
+  if (state.generating) {
+    showToast('正在生成中，请等当前任务结束再试变体', 'warn');
+    return;
+  }
 
   // 先切任务类型(它会把模型回落到新分类的合法值), 再写回原模型
   const wantTask = p.taskType === 'video' ? 'video' : 'image';
